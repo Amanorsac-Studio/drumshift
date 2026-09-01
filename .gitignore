@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.spec.txt
+.spec-render/
+*.log
+release/

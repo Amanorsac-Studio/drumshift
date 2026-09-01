@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "drumshift",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev", "--", "--port", "5199", "--strictPort"],
+      "port": 5199
+    },
+    {
+      "name": "pdf-editor-static",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": ["-y", "http-server", "../pdf-editor", "-p", "8123", "-c-1", "--silent"],
+      "port": 8123
+    }
+  ]
+}
