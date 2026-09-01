@@ -11,3 +11,43 @@ body{min-width:0;overflow:hidden}.shell{min-width:0}
 .rack-mode{display:flex;align-items:center;justify-content:space-between;height:39px;border-bottom:1px solid #2b2e31;margin:-2px -2px 6px;padding:0 5px}.rack-mode>div{display:grid;grid-template-columns:1fr 1fr;width:190px;height:31px;border:1px solid var(--border);border-radius:4px;overflow:hidden}.rack-mode>div button{font:500 11px Barlow Condensed;color:var(--muted)}.rack-mode>div button.active{color:var(--bright);background:#25282b;box-shadow:inset 0 -2px var(--gold)}.rack-close{display:none;width:28px;height:28px;color:var(--muted)}.quick-browser{display:flex;flex-direction:column;min-height:0;height:calc(100% - 45px)}.browser-purpose{padding:8px 6px 10px}.browser-purpose span{display:block;font-size:10px;line-height:1.4;color:#bbb6ad}.browser-purpose b{display:block;margin-top:5px;font:500 10px Barlow Condensed;color:var(--gold);letter-spacing:.7px}.quick-search{height:37px;flex:0 0 37px;border:1px solid var(--border);border-radius:5px;background:var(--recess);display:flex;align-items:center;padding:0 9px;color:var(--muted)}.quick-search input{width:100%;height:100%;border:0;outline:0;background:transparent;padding-left:7px;font-size:10px}.library-path{display:flex;align-items:center;gap:5px;height:34px;flex:0 0 34px;border-bottom:1px solid #292c30}.library-path button{font-size:7px;color:#a7a39b}.library-path span{color:#5f6469}.library-path .folder{margin-left:auto;color:var(--gold)}.quick-results{overflow:auto;min-height:0;flex:1}.quick-sample{height:58px;display:grid;grid-template-columns:31px 1fr 37px;align-items:center;border-bottom:1px solid #292c30}.quick-sample:hover{background:#202326}.quick-sample .audition{width:25px;height:25px;border:1px solid var(--border);border-radius:50%;font-size:8px;margin-left:2px}.sample-info{height:100%;display:grid;grid-template-columns:65px 1fr;grid-template-rows:29px 20px;text-align:left;align-items:end;min-width:0}.sample-info span{grid-row:1/3;height:36px;margin-right:8px}.sample-info b{font:500 13px Barlow Condensed;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sample-info small{font-size:7px;color:var(--muted);align-self:start;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.quick-sample .assign{height:25px;border:1px solid #5f5134;border-radius:3px;color:var(--bright);font:500 8px Barlow Condensed}.import-samples{height:38px;flex:0 0 38px;border:1px dashed #5d6267;border-radius:5px;margin-top:7px;color:#b9b4aa;font:500 10px Barlow Condensed}.no-samples{height:120px;display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--muted);font-size:9px}.no-samples b{font:500 14px Barlow Condensed;color:var(--text);margin-bottom:5px}.rack-layers{display:flex;flex-direction:column;gap:8px;overflow:auto;height:calc(100% - 45px)}.layer.selected-layer{border-color:var(--accent);box-shadow:inset 0 0 10px color-mix(in srgb,var(--accent) 12%,transparent)}
 @media(max-width:1119px){.rack-close{display:block}}
 .native-limit{padding:14px;text-align:center}.native-limit b{color:#d4b56e}.native-limit span{max-width:28ch;line-height:1.45}button:disabled,[aria-disabled="true"]{cursor:not-allowed!important;opacity:.4!important;filter:none!important}.knob[aria-disabled="true"]{pointer-events:none}.learn:disabled{border-color:#4a4e54;color:#77736b;box-shadow:none}
+/* ---- v0.2.3 UI polish: hierarchy, honesty, legibility ---- */
+:root{font-variant-numeric:tabular-nums}
+/* Header must never collide down to the 1024px plugin minimum. */
+@media(max-width:1140px){header{grid-template-columns:150px 165px 1fr 262px;gap:8px}.brand{font-size:29px;letter-spacing:1px}header nav button{min-width:62px;font-size:15px}.out{grid-template-columns:26px 64px}.header-tools{gap:3px}.preset{font-size:10px;padding:0 9px}}
+.header-tools>button{border:1px solid transparent;border-radius:4px;transition:border-color .15s}
+.header-tools>button:hover{border-color:var(--border)}
+/* Playhead exists only while auditioning. */
+.playhead{display:none}.playhead.moving{display:block}
+/* Phase ring arc follows the actual score (was hard-coded at 94%). */
+.score{background:radial-gradient(circle,#1d2023 57%,transparent 59%),conic-gradient(var(--gold) 0 calc(var(--score-pct,0)*1%),#2d3033 0)}
+.score.inactive{background:radial-gradient(circle,#1d2023 57%,transparent 59%),conic-gradient(#2d3033 0 100%);box-shadow:none}
+.score.inactive strong{color:#6e7378;font-size:30px}
+/* Info rows that are not interactive must not look like dropdowns. */
+.select.static{display:flex;align-items:center;cursor:default;background:var(--recess);color:#c8c4ba;font-size:12px}
+.select.static b{margin-left:auto;float:none;color:var(--text);font:500 13px Barlow Condensed}
+/* Legibility floor: nothing under 8px, most labels 9px+. */
+.legend,.ruler{font-size:9px}
+.widths span,.widths button,.library-path button{font-size:8px}
+.sample-info small,.layer-name small,.result small,.mini-level small,.midi small{font-size:9px}
+.selection-info{font-size:10px}
+.no-samples{font-size:10px;line-height:1.5;text-align:center;padding:0 14px}
+/* Themed scrollbars. */
+*{scrollbar-width:thin;scrollbar-color:#34383d transparent}
+::-webkit-scrollbar{width:9px;height:9px}
+::-webkit-scrollbar-thumb{background:#2c3033;border-radius:5px;border:2px solid var(--panel)}
+::-webkit-scrollbar-thumb:hover{background:#3a3f44}
+::-webkit-scrollbar-track{background:transparent}
+/* Drawer toggle sits below the map header, never on top of its controls. */
+@media(max-width:1119px){.drawer-toggle{top:150px}}
+@media(max-width:1119px) and (max-height:719px){.drawer-toggle{top:120px}}
+/* Feedback on the pieces you touch. */
+.knob{cursor:ns-resize}
+.quick-sample .audition:hover,.quick-sample .assign:hover{border-color:var(--gold);color:var(--bright)}
+.layer{transition:border-color .15s,opacity .15s}
+.layer:hover{border-color:#4a4e54}
+.toast{box-shadow:0 6px 20px rgba(0,0,0,.5)}
+/* Closed drawer is fully inert: no off-screen overflow, no tab-stops. */
+@media(max-width:1119px){.layer-rack:not(.open){visibility:hidden;transition:transform .2s,visibility 0s .2s}.layer-rack.open{visibility:visible}}
+/* The rail scrolls rather than clipping MODE at short editor heights. */
+.left-rail{overflow-y:auto}

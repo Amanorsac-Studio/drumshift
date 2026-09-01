@@ -51,6 +51,9 @@ export function createLiveBridge(onChange, onToast) {
       if (typeof m.hitCount === 'number') state.hitCount = m.hitCount;
       if (Array.isArray(m.peaks) && m.peaks.length) {
         state.started = true;
+        let frameMax = 0;
+        for (const v of m.peaks) frameMax = Math.max(frameMax, Math.abs(v));
+        state.outLevel = Math.max(frameMax, (state.outLevel || 0) * 0.75);
         state.peaks.push(...m.peaks);
         const maxPairs = Math.ceil(state.sampleRate * WINDOW_SEC / BUCKET);
         if (state.peaks.length > maxPairs * 2) {
@@ -193,6 +196,7 @@ export function createLiveBridge(onChange, onToast) {
         userLibrary: state.userLibrary.map(({ samples, ...meta }) => meta),
         folder: state.folder,
         warnings: [],
+        outLevel: state.outLevel || 0,
         hitCountTotal: state.hitCount,
         canUndo: false, canRedo: false
       });
