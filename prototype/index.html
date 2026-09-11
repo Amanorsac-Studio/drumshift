@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#11110f">
+  <title>DRUMSHIFT — Interface Prototype</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark"></span><strong>DRUMSHIFT</strong><span class="prototype-tag">Interface study</span></div>
+      <div class="source-pill"><span>Input</span><strong>Kick In.wav</strong><button aria-label="Choose source">⌄</button></div>
+      <div class="top-actions">
+        <button class="quiet">Undo</button><button class="quiet">Redo</button>
+        <label class="power"><input type="checkbox"><span></span>Bypass</label>
+      </div>
+    </header>
+
+    <section class="progress" aria-label="Workflow">
+      <button class="step active" data-target="detect"><span>1</span><div><small>Detect</small><strong>Find the right hits</strong></div></button>
+      <i></i>
+      <button class="step" data-target="replace"><span>2</span><div><small>Replace</small><strong>Choose your sound</strong></div></button>
+      <i></i>
+      <button class="step" data-target="blend"><span>3</span><div><small>Blend</small><strong>Make it feel natural</strong></div></button>
+    </section>
+
+    <div class="workspace">
+      <section class="main-panel" id="detect">
+        <div class="section-head">
+          <div><span class="eyebrow">Detection</span><h1>Target the kick, ignore the bleed.</h1></div>
+          <button class="play" id="playButton"><span>▶</span> Preview</button>
+        </div>
+
+        <div class="wave-card">
+          <div class="wave-toolbar">
+            <div class="transport"><button>−</button><span>00:03.842</span><button>＋</button></div>
+            <div class="hit-count"><b>24</b> kick hits found</div>
+          </div>
+          <div class="waveform" id="waveform" aria-label="Detected kick waveform">
+            <div class="zero-line"></div><div class="playhead"></div>
+            <div class="wave-bars" id="waveBars"></div>
+            <div class="hit-markers" id="hitMarkers"></div>
+          </div>
+          <div class="timeline"><span>0:00</span><span>0:02</span><span>0:04</span><span>0:06</span><span>0:08</span></div>
+        </div>
+
+        <div class="focus-card">
+          <div class="focus-copy"><div class="icon-target">◎</div><div><div class="title-row"><h2>Frequency Focus</h2><label class="switch"><input id="focusToggle" type="checkbox" checked><span></span></label></div><p>Listen around the kick’s fundamental so snare and cymbal hits don’t trigger replacements.</p></div></div>
+          <div class="focus-controls" id="focusControls">
+            <label><span>Kick fundamental</span><output id="hzOut">62 Hz</output><input id="hzRange" type="range" min="35" max="140" value="62"></label>
+            <label><span>Focus width</span><output id="widthOut">24 Hz</output><input id="widthRange" type="range" min="8" max="80" value="24"></label>
+            <button class="listen" id="listenButton">◉ Listen to focus</button>
+          </div>
+        </div>
+
+        <div class="essentials">
+          <label><span>Sensitivity <output id="sensitivityOut">68%</output></span><input id="sensitivity" type="range" min="0" max="100" value="68"></label>
+          <label><span>Bleed rejection <output id="bleedOut">74%</output></span><input id="bleed" type="range" min="0" max="100" value="74"></label>
+          <label><span>Ghost notes <output id="ghostOut">18%</output></span><input id="ghost" type="range" min="0" max="100" value="18"></label>
+        </div>
+
+        <details class="drawer"><summary><span>Advanced detection</span><small>Gate, retrigger and velocity curve</small></summary><div class="drawer-body"><label>Minimum spacing<input type="range" min="5" max="100" value="36"><output>36 ms</output></label><label>Velocity curve<input type="range" min="0" max="100" value="54"><output>Natural</output></label><label>Trigger mode<select><option>Balanced</option><option>Precise</option><option>Sensitive</option></select></label></div></details>
+      </section>
+
+      <aside class="browser" id="replace">
+        <div class="browser-head"><span class="eyebrow">Replacement samples</span><h2>Choose your kick</h2><p>Pick a sample, then click any hit to audition it in context.</p></div>
+        <div class="search"><span>⌕</span><input id="sampleSearch" placeholder="Search your samples"><button title="Add sample folder">＋</button></div>
+        <div class="collection"><button class="active">All samples <b>12</b></button><button>Favorites <b>3</b></button><button>My folders <b>2</b></button></div>
+        <div class="sample-list" id="sampleList"></div>
+        <div class="drop-zone"><span>＋</span><strong>Add sample folder</strong><small>or drop WAV files here</small></div>
+      </aside>
+    </div>
+
+    <section class="blend-bar" id="blend">
+      <div class="selected-sample"><button class="mini-play">▶</button><div class="sample-thumb small"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div><small>Selected replacement</small><strong id="selectedName">Studio Kick 04</strong></div><button class="swap">Change</button></div>
+      <div class="blend-control"><div><span>Original</span><strong id="mixOut">72% replacement</strong><span>Replacement</span></div><input id="mixRange" type="range" min="0" max="100" value="72"></div>
+      <button class="advanced-button" id="timingButton">Timing & phase <span>⌃</span></button>
+      <button class="done-button">Ready to mix</button>
+    </section>
+  </main>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

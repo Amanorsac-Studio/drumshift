@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
 const html=fs.readFileSync('index.html','utf8'),js=fs.readFileSync('src/app.js','utf8'),css=fs.readFileSync('src/style.css','utf8');
-test('four workspaces and accessibility affordances exist',()=>{for(const x of ['DETECT','LAYERS','SHAPE','EXPORT'])assert.match(js,new RegExp(x));assert.match(js,/role="slider"/);assert.match(js,/aria-label/)});
+test('three top-level workspaces exist, with layer mixing merged into DETECT',()=>{for(const x of ['DETECT','SHAPE','EXPORT'])assert.match(js,new RegExp(`'${x}'`));assert.match(js,/class="mixer-row"/);assert.match(js,/data-select-layer/);assert.match(js,/role="slider"/);assert.match(js,/aria-label/)});
 test('normative palette and compact canvas are encoded',()=>{for(const x of ['#090a0b','#d9a94a','#79b7c8','#a94335'])assert.ok(css.toLowerCase().includes(x));assert.match(css,/max-width:1119px/);assert.match(css,/min-height:640px/)});
 test('entrypoints exist',()=>{assert.match(html,/src\/app\.js/);assert.match(html,/src\/style\.css/)});
 test('frequency focus filters detector candidates',()=>{assert.match(js,/frequencyMatch/);assert.match(js,/focusHz:62/);assert.match(js,/FREQUENCY FOCUS/);assert.match(js,/data-width/)});
@@ -9,3 +9,4 @@ test('native bridge routes frequency focus to host parameters',()=>{const native
 test('native UI labels unsupported capabilities instead of pretending parity',()=>{assert.match(js,/applyNativeCapabilityLabels/);assert.match(js,/SHAPE · NEXT/);assert.match(js,/Native Learn Source is not implemented/)});
 test('native bridge imports and assigns bounded user samples',()=>{const native=fs.readFileSync('src/native.js','utf8');assert.match(native,/ds_loadSample/);assert.match(native,/sampleRate \* 30/);assert.match(native,/assignSampleToLayer/)});
 test('native sample picker uses JUCE bridge instead of WebView file input',()=>{const native=fs.readFileSync('src/native.js','utf8');assert.match(native,/ds_pickSamples/);assert.match(native,/ds_sampleLoaded/);assert.match(js,/requestUserSamples/)});
+test('dropping a file directly on a mixer card imports and assigns it to that layer',()=>{assert.match(js,/importAndAssign/);assert.match(js,/closest\?\.\('\.layer\[data-select-layer\]'\)/);assert.match(js,/data-action="clear-layer-sample"/)});

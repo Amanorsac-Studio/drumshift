@@ -51,3 +51,13 @@ body{min-width:0;overflow:hidden}.shell{min-width:0}
 @media(max-width:1119px){.layer-rack:not(.open){visibility:hidden;transition:transform .2s,visibility 0s .2s}.layer-rack.open{visibility:visible}}
 /* The rail scrolls rather than clipping MODE at short editor heights. */
 .left-rail{overflow-y:auto}
+/* One-Window merge: DETECT + LAYERS combined. The four real layers sit in a
+   persistent row under the hit map instead of a separate tab; the browser
+   panel is now always in "assign a sample" mode. */
+.workspace.detect{grid-template-rows:minmax(0,1fr) auto}
+.mixer-row{grid-column:1/-1;display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.mixer-row .layer{min-height:88px}
+.rack-mode{justify-content:flex-start;gap:8px}
+.rack-mode label{margin-right:auto}
+@media(max-width:1119px){.mixer-row{grid-template-columns:repeat(2,1fr)}}
+@media(max-height:719px){.mixer-row{grid-template-columns:repeat(4,1fr);gap:6px}.mixer-row .layer{min-height:66px;padding:6px 6px 6px 12px}}

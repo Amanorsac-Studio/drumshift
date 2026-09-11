@@ -47,3 +47,32 @@ themed scrollbars; legibility floor raised (no 7px text); hover feedback on
 sample rows/layers/header tools; ns-resize cursor on knobs. 46/46 web tests,
 native suite green. VST3, standalone and desktop installer all rebuilt and
 installed at v0.2.3.
+
+## 2026-09-11 — One-Window merge: DETECT + LAYERS combined
+
+Implemented the "One-Window" direction from the design exploration: the
+separate LAYERS tab is gone. The four real layers (Body/Crack/Room/Sub) now
+render as a persistent mixer row directly under the hit map — always
+visible alongside detection, never a tab flip away. Top nav is DETECT /
+SHAPE / EXPORT (3 tabs, was 4).
+
+- Sample browser panel is no longer a SAMPLES/LAYERS toggle; it's always in
+  "assign a sample" mode, since layer selection/mixing now lives in the row
+  below. Clicking a mixer card sets it as the assign target.
+- New: dropping a file directly on a mixer card imports it and assigns it to
+  that layer in one motion (`importAndAssign`), in addition to the existing
+  browser-panel assign flow.
+- Dropped the decorative-only Layers-tab content that wasn't backed by real
+  engine controls (static velocity-zone labels, static envelope SVG, routing
+  info card) rather than carry it into the merged view as filler. The one
+  real affordance it had (reset a layer to factory) moved onto the mixer
+  card itself as an inline RESET link.
+- smoke.test.js updated: the old "four workspaces" assertion was replaced
+  with one that actually checks the 3-tab nav + `mixer-row`/
+  `data-select-layer` markup, instead of accidentally passing off comment
+  text. New test added for the drag-onto-card assign path.
+- 47/47 web tests, native detector_test.exe ALL PASSED. Verified live in
+  Chrome (demo take loaded, hits + mixer row visible together, SHAPE/EXPORT
+  tabs unaffected) and rebuilt into the native VST3 + Standalone (WebView2
+  hosts the same dist/ bundle, so the plugin gets this for free). VST3
+  reinstalled to Common Files; fresh Standalone at release/.

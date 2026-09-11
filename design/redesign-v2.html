@@ -1,0 +1,476 @@
+<title>DRUMSHIFT One-Window</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=Inter:wght@400;500;600&display=swap">
+<style>
+  /* Committed dark-blue design — every surface painted explicitly. */
+  :root{
+    --stage:#070b12; --deep:#0b1120; --panel:#101828; --panel2:#0d1422; --strip:#0f1626; --well:#060a13;
+    --line:#1b2537; --line2:#263349;
+    --ink:#e9eef7; --muted:#8fa0b8; --dim:#54627a;
+    --blue:#3d9bff; --blue-hi:#8cc6ff; --blue-dim:#1f4f87; --glowb:#3d9bff33;
+    --cyan:#3fe0cf; --violet:#a78bfa; --amber:#f0b45a;
+    --disp:Archivo,Inter,system-ui,sans-serif; --ui:Inter,system-ui,sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--stage);color:var(--ink);font:14px/1.5 var(--ui);font-variant-numeric:tabular-nums}
+  ::selection{background:#3d9bff44}
+  .stagewrap{padding:32px 16px 8px;display:flex;flex-direction:column;align-items:center;gap:10px}
+  .kicker{font:600 11px var(--ui);letter-spacing:.24em;color:var(--blue);text-transform:uppercase}
+  h1{font:700 32px/1.1 var(--disp);letter-spacing:-.01em;margin:0;text-align:center;text-wrap:balance}
+  .sub{color:var(--muted);max-width:66ch;text-align:center;margin:0 0 8px;font-size:13.5px}
+  .sub b{color:var(--blue-hi)}
+
+  /* ===== unit ===== */
+  .unit{width:min(1200px,98vw);aspect-ratio:1200/860;border-radius:14px;position:relative;overflow:hidden;font-size:11px;
+        background:radial-gradient(120% 90% at 50% -10%,#152036 0,var(--deep) 45%,#090e1a 100%);
+        box-shadow:0 30px 90px #000d,inset 0 0 0 1px #223047;
+        display:grid;grid-template-columns:200px 1fr;gap:10px;padding:12px}
+
+  /* ---- left sidebar ---- */
+  .colL{display:flex;flex-direction:column;gap:7px;min-height:0}
+  .logoplate{height:52px;border-radius:10px;display:flex;align-items:center;padding:0 13px;gap:9px;
+        background:linear-gradient(135deg,#13203a,#0d1424);border:1px solid var(--line2)}
+  .logoplate .glyph{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;
+        font:700 13px var(--disp);color:#071018;background:linear-gradient(135deg,var(--blue-hi),var(--blue));box-shadow:0 0 14px var(--glowb)}
+  .logoplate b{font:700 17px var(--disp)}
+  .logoplate b i{color:var(--blue);font-style:normal}
+  .navbtn{height:30px;border-radius:8px;display:flex;align-items:center;justify-content:center;cursor:pointer;
+        font:600 10.5px var(--disp);letter-spacing:.12em;color:#b9c6da;border:1px solid var(--line2);background:#111a2c;transition:.15s;user-select:none}
+  .navbtn:hover{border-color:var(--blue-dim);color:var(--blue-hi)}
+  .navbtn.on{color:#071018;background:linear-gradient(135deg,var(--blue-hi),var(--blue));border-color:transparent;box-shadow:0 0 12px var(--glowb)}
+  .navrow{display:flex;gap:6px}
+  .navrow .navbtn{flex:1;padding:0 4px}
+  .groupbox{border:1px solid var(--line);border-radius:9px;padding:7px;display:flex;flex-direction:column;gap:5px}
+  .groupbox label{font:600 8px var(--ui);letter-spacing:.18em;color:var(--dim);text-align:center}
+  .filelist{flex:1;min-height:0;background:var(--well);border:1px solid var(--line);border-radius:9px;overflow:auto;padding:4px}
+  .flhead{position:sticky;top:0;display:flex;justify-content:space-between;padding:5px 8px;background:var(--well);
+        font:600 8.5px var(--ui);letter-spacing:.14em;color:var(--dim)}
+  .frow{display:flex;align-items:center;gap:7px;padding:6px 8px;border-radius:6px;color:#b9c6da;font-size:10px;cursor:grab}
+  .frow:hover{background:#3d9bff12}
+  .frow.dragging{opacity:.4}
+  .frow em{font-style:normal;width:15px;height:15px;border:1px solid var(--line2);border-radius:50%;display:grid;place-items:center;font-size:6px;color:var(--muted);flex:0 0 auto}
+  .frow small{margin-left:auto;color:var(--dim);font-size:8px}
+  .draghint{padding:5px 8px;text-align:center;color:var(--dim);font-size:8.5px}
+  .draghint b{color:var(--blue)}
+
+  /* ---- right side ---- */
+  .colR{display:grid;grid-template-rows:170px 1fr 96px;gap:9px;min-height:0}
+
+  /* detection strip */
+  .detect{display:grid;grid-template-columns:58px 112px 1fr 112px 58px;gap:8px}
+  .metercell{background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:6px;display:flex;flex-direction:column;gap:4px;align-items:center}
+  .metercell span{font:600 8px var(--ui);letter-spacing:.12em;color:var(--dim)}
+  .vled{flex:1;width:16px;border-radius:4px;background:#0d1422;position:relative;overflow:hidden}
+  .vled b{position:absolute;left:0;right:0;bottom:0;height:var(--p,60%);background:linear-gradient(180deg,var(--blue-hi),var(--blue) 35%,#1d5fa8)}
+  .metercell .val{font:600 9.5px var(--ui);color:var(--blue-hi)}
+  .stack{display:flex;flex-direction:column;gap:6px}
+  .bigcell{flex:1;background:var(--panel2);border:1px solid var(--line);border-radius:9px;display:grid;grid-template-columns:auto 1fr;align-items:center;gap:8px;padding:0 9px}
+  .bigcell .kv{display:flex;flex-direction:column;gap:1px;min-width:0}
+  .bigcell .kv span{font:600 7.5px var(--ui);letter-spacing:.08em;color:var(--muted);white-space:nowrap}
+  .bigcell .kv b{font:600 11px var(--ui);color:var(--blue-hi)}
+  .scope{position:relative;background:var(--well);border:1px solid var(--line);border-radius:10px;overflow:hidden;
+        box-shadow:inset 0 0 34px #05080e,inset 0 0 60px #3d9bff08}
+  .scope canvas{position:absolute;inset:0;width:100%;height:100%}
+  .dthresh{position:absolute;left:0;right:0;top:30%;border-top:1px dashed #3d9bff88;z-index:2;cursor:ns-resize}
+  .dthresh em{position:absolute;right:8px;top:-14px;font:600 7.5px var(--ui);letter-spacing:.14em;color:var(--blue);font-style:normal}
+  .dlive{position:absolute;left:10px;top:8px;display:flex;gap:6px;align-items:center;color:var(--muted);font:600 8px var(--ui);letter-spacing:.1em;z-index:3}
+  .dlive i{width:6px;height:6px;border-radius:50%;background:var(--cyan);box-shadow:0 0 8px var(--cyan);animation:pul 2s infinite}
+  @keyframes pul{50%{opacity:.4}}
+  .offsetctl{position:absolute;right:8px;top:8px;z-index:3;display:flex;align-items:center;gap:6px;color:var(--dim);font:600 8px var(--ui);letter-spacing:.1em}
+
+  /* knob (generic) */
+  .knob{--a:0deg;--kc:var(--blue);width:34px;height:34px;border-radius:50%;position:relative;cursor:ns-resize;flex:0 0 auto;touch-action:none;
+        background:radial-gradient(circle at 38% 30%,#1d2a42,#0e1626 66%);border:1px solid var(--line2)}
+  .knob:hover{border-color:var(--blue-dim)}
+  .knob:before{content:"";position:absolute;inset:-4px;border-radius:50%;pointer-events:none;
+        background:conic-gradient(from 225deg,var(--kc) 0 calc((var(--a) + 135deg)*.75),#1a2437 0 75%,transparent 0);
+        -webkit-mask:radial-gradient(transparent 58%,#000 62% 72%,transparent 76%);mask:radial-gradient(transparent 58%,#000 62% 72%,transparent 76%)}
+  .knob i{position:absolute;left:calc(50% - 1px);top:10%;width:2px;height:27%;border-radius:2px;background:var(--kc);pointer-events:none;
+        transform-origin:50% 148%;transform:rotate(var(--a))}
+  .knob.mini{width:28px;height:28px}
+
+  /* ---- MIXER ---- */
+  .mixer{background:var(--panel2);border:1px solid var(--line);border-radius:11px;display:grid;
+         grid-template-columns:repeat(8,1fr);gap:6px;padding:9px;min-height:0}
+  .strip{background:var(--strip);border:1px solid var(--line);border-radius:8px;display:flex;flex-direction:column;align-items:center;
+         padding:8px 4px 7px;gap:6px;min-height:0;transition:border-color .15s,opacity .15s}
+  .strip.on{border-color:var(--blue-dim);box-shadow:0 0 14px var(--glowb)}
+  .strip.ghosted{opacity:.5}
+  .strip .sname{font:600 9px var(--disp);letter-spacing:.08em;color:var(--muted);display:flex;align-items:center;gap:4px;cursor:pointer}
+  .strip.on .sname{color:var(--blue-hi)}
+  .strip .sname i{width:5px;height:5px;border-radius:50%;background:var(--c,#31415c);font-style:normal}
+  .ptrow{display:flex;gap:5px;width:100%}
+  .pcell{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;min-width:0}
+  .pcell span{font:600 6.5px var(--ui);letter-spacing:.1em;color:var(--dim)}
+  .strip .knob{width:25px;height:25px}
+  .strip .knob.pan{--kc:var(--violet)}
+  .strip .knob.tune{--kc:var(--amber)}
+  .plate{background:var(--well);border:1px solid var(--line);border-radius:5px;padding:2px 6px;font:600 9px var(--ui);color:var(--blue-hi);white-space:nowrap}
+  .strip .plate{padding:1px 4px;font-size:8px}
+  .smo{display:flex;gap:4px;justify-content:center}
+  .mbtn{width:19px;height:16px;border-radius:4px;border:1px solid var(--line2);display:grid;place-items:center;cursor:pointer;
+        font:600 8px var(--ui);color:var(--dim);background:transparent;user-select:none}
+  .mbtn.on{color:#071018;background:linear-gradient(135deg,var(--blue-hi),var(--blue));border-color:transparent}
+  .fadwrap{flex:1;width:100%;display:flex;justify-content:center;min-height:34px}
+  .fad{position:relative;width:22px;height:100%;touch-action:none}
+  .fad:before{content:"";position:absolute;left:calc(50% - 2px);top:2px;bottom:2px;width:4px;background:#0a1120;border-radius:2px}
+  .fad b{position:absolute;left:-3px;right:-3px;height:12px;border-radius:6px;cursor:ns-resize;
+        background:linear-gradient(135deg,#31415c,#1b2537);border:1px solid var(--line2)}
+  .fad b:hover{border-color:var(--blue-dim)}
+  .fad b:after{content:"";position:absolute;left:4px;right:4px;top:5px;height:2px;border-radius:1px;background:var(--blue)}
+  .strip .db{font:600 8.5px var(--ui);color:var(--muted)}
+
+  /* ---- PADS ---- */
+  .pads{display:grid;grid-template-columns:repeat(8,1fr);gap:6px}
+  .pad{border:1px dashed var(--line2);border-radius:9px;background:var(--panel2);cursor:pointer;position:relative;overflow:hidden;
+       display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:6px;transition:.15s}
+  .pad small{font:500 8px var(--ui);color:var(--dim);letter-spacing:.06em;text-align:center}
+  .pad b{font:600 9.5px var(--disp);color:#b9c6da;text-align:center;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pad .wv{width:80%;height:14px;opacity:.8}
+  .pad.loaded{border-style:solid;background:linear-gradient(180deg,#13223a,#0e1728)}
+  .pad.loaded b{color:var(--blue-hi)}
+  .pad.on{border-color:var(--blue);box-shadow:0 0 16px var(--glowb)}
+  .pad.dragover{border-color:var(--cyan);background:#3fe0cf14;box-shadow:0 0 18px #3fe0cf33}
+  .pad .idx{position:absolute;top:4px;left:7px;font:600 8px var(--ui);color:var(--dim)}
+
+  /* rationale */
+  .paper{max-width:960px;margin:42px auto 70px;padding:0 20px;display:flex;flex-direction:column;gap:24px}
+  .paper h2{font:700 23px var(--disp);letter-spacing:-.01em;margin:0}
+  .paper p{color:var(--muted);max-width:70ch;margin:0}
+  .why{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:12px}
+  .why article{border:1px solid var(--line);border-radius:10px;background:var(--panel2);padding:16px}
+  .why h3{margin:0 0 6px;font:600 14px var(--disp);color:var(--blue-hi)}
+  .why p{font-size:12.5px}
+  .approve{border:1px solid var(--blue-dim);border-radius:10px;background:#3d9bff0d;padding:16px 18px;color:#c9d6ea;font-size:13px}
+  .approve b{color:var(--blue-hi)}
+  @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+
+<div class="stagewrap">
+  <span class="kicker">Design proposal · v5 — renamed, rearranged, fully interactive</span>
+  <h1>Same idea, DRUMSHIFT's own words. Every knob actually turns.</h1>
+  <p class="sub">Controls now use our engine's real parameter names, not the reference plugin's. Panels reordered so it reads differently. Export dropped in favor of the one MIDI path that already made sense. <b>Try it: drag every knob and fader, scroll on one, double-click to reset, drop a file on a pad.</b></p>
+
+  <div class="unit">
+    <!-- LEFT SIDEBAR -->
+    <div class="colL">
+      <div class="logoplate"><span class="glyph">DS</span><b>DRUM<i>SHIFT</i></b></div>
+      <div class="navrow">
+        <div class="navbtn" data-nav>SAMPLES</div>
+        <div class="navbtn on" data-nav>DETECT</div>
+        <div class="navbtn" data-nav>SETTINGS</div>
+      </div>
+      <div class="groupbox">
+        <label>MIDI OUTPUT</label>
+        <div class="navbtn">♫ DRAG TO TRACK</div>
+        <div class="navbtn">CLEAR HISTORY</div>
+      </div>
+      <div class="filelist" id="filelist">
+        <div class="flhead"><span>MY SAMPLES ▸ SNARES</span><span>214</span></div>
+      </div>
+      <div class="draghint"><b>drag</b> a file onto a pad ⟶</div>
+      <div class="navbtn">INVERT ALL LAYERS</div>
+      <div class="navbtn">SAVE SESSION</div>
+    </div>
+
+    <!-- RIGHT -->
+    <div class="colR">
+      <!-- detection strip -->
+      <div class="detect">
+        <div class="metercell"><span>INPUT</span><div class="vled"><b style="--p:74%"></b></div><span class="val">−2 dB</span></div>
+        <div class="stack">
+          <div class="bigcell"><div class="knob" data-knob data-target="bleed" data-min="0" data-max="100" data-val="72" data-decimals="0"><i></i></div><div class="kv"><span>BLEED REJECT</span><b id="bleed">72</b></div></div>
+          <div class="bigcell"><div class="knob" data-knob data-target="ghost" data-min="0" data-max="100" data-val="45" data-decimals="0"><i></i></div><div class="kv"><span>GHOST NOTES</span><b id="ghost">45</b></div></div>
+          <div class="bigcell"><div class="knob" data-knob data-target="focusv" data-min="20" data-max="250" data-val="62" data-unit=" Hz" data-decimals="0"><i></i></div><div class="kv"><span>FREQ FOCUS</span><b id="focusv">62 Hz</b></div></div>
+        </div>
+        <div class="scope">
+          <canvas id="scopec"></canvas>
+          <div class="dlive"><i></i>ON AIR · 128 HITS</div>
+          <div class="dthresh" id="threshline"><em>THRESHOLD</em></div>
+          <div class="offsetctl"><span>OFFSET</span><div class="knob mini" data-knob data-target="offsetv" data-min="-10" data-max="10" data-val="0" data-unit=" ms" data-decimals="1"><i></i></div><span class="plate" id="offsetv">0.0 ms</span></div>
+        </div>
+        <div class="stack">
+          <div class="bigcell"><div class="knob" data-knob data-target="sens" data-min="0" data-max="100" data-val="68" data-decimals="0"><i></i></div><div class="kv"><span>SENSITIVITY</span><b id="sens">68</b></div></div>
+          <div class="bigcell"><div class="knob" data-knob data-target="dyn" data-min="0" data-max="100" data-val="55" data-decimals="0"><i></i></div><div class="kv"><span>DYNAMICS</span><b id="dyn">55</b></div></div>
+          <div class="bigcell"><div class="knob" data-knob data-target="replacev" data-min="0" data-max="100" data-val="68" data-decimals="0"><i></i></div><div class="kv"><span>REPLACE</span><b id="replacev">68</b></div></div>
+        </div>
+        <div class="metercell"><span>OUTPUT</span><div class="vled"><b style="--p:60%"></b></div><span class="val">−4 dB</span></div>
+      </div>
+
+      <!-- MIXER -->
+      <div class="mixer" id="mixer"></div>
+
+      <!-- PADS -->
+      <div class="pads" id="pads"></div>
+    </div>
+  </div>
+</div>
+
+<div class="paper">
+  <h2>What changed from the last round</h2>
+  <div class="why">
+    <article><h3>Our words, not theirs</h3><p>Knobs now read SENSITIVITY, BLEED REJECT, GHOST NOTES, FREQUENCY FOCUS, DYNAMICS, REPLACE — the parameters DRUMSHIFT's engine already exposes. Trigger's own vocabulary (Retrigger, Detail, Suppress, Lowcut/Highcut) is gone, and so is the accidental "SLATE" breadcrumb in the sample browser.</p></article>
+    <article><h3>Reordered, not mirrored</h3><p>Detection knobs split symmetrically across both sides of the scope instead of stacked on one side. Each mixer strip now reads name → pan/tune together → S/M/Ø → fader, a different rhythm than the reference's separate pan row, tune row, then fader-with-buttons.</p></article>
+    <article><h3>One MIDI path, not two</h3><p>The separate EXPORT MIDI button is gone — DRAG TO TRACK was already the direct, obvious way to get hits into your DAW, so that's the only path now. CLEAR HISTORY resets the captured buffer.</p></article>
+    <article><h3>Everything drags, for real</h3><p>Every knob and fader in this mock is fully wired: click-drag vertically, scroll to nudge, double-click to reset to default. Try SENSITIVITY, a mixer PAN knob, or any fader — the values update live as you move them.</p></article>
+  </div>
+  <div class="approve"><b>To proceed:</b> reply "approved" and I implement this — real parameter names map straight onto the engine's existing IDs, pads/mixer drive the actual layer gains/mutes/solos, MIDI drag-to-track replaces the old export flow. Or tell me what else to adjust.</div>
+</div>
+
+<script>
+  let s = 9; const rnd = () => (s = (s * 9301 + 49297) % 233280) / 233280;
+
+  // scope
+  {
+    const cv = document.getElementById('scopec');
+    const c = cv.getContext('2d');
+    const W = cv.width = cv.offsetWidth * 2, H = cv.height = cv.offsetHeight * 2;
+    s = 9;
+    const hits = [];
+    for (let i = 0; i < 11; i++) hits.push({ x: (i + .5 + rnd() * .3) / 11, a: .3 + rnd() * .7, g: rnd() < .2 });
+    c.strokeStyle = '#37567e'; c.globalAlpha = .9; c.lineWidth = 1.2;
+    c.beginPath();
+    for (let px = 0; px < W; px += 2) {
+      let amp = .05;
+      for (const b of hits) { const d = px / W - b.x; if (d > 0 && d < .07) amp = Math.max(amp, b.a * .5 * Math.exp(-d * 70)); }
+      const v = amp * (rnd() * 2 - 1) * H * .5;
+      c.moveTo(px, H * .58 - Math.abs(v)); c.lineTo(px, H * .58 + Math.abs(v));
+    }
+    c.stroke(); c.globalAlpha = 1;
+    for (const b of hits) {
+      const x = b.x * W, h = b.a * H * .6;
+      c.strokeStyle = b.g ? '#3fe0cf' : '#5eb1ff'; c.lineWidth = 2.2;
+      c.shadowColor = b.g ? '#3fe0cf' : '#3d9bff'; c.shadowBlur = 9;
+      c.beginPath(); c.moveTo(x, H * .58 - h); c.lineTo(x, H * .58 + h * .25); c.stroke();
+      c.fillStyle = b.g ? '#3fe0cf' : '#8cc6ff';
+      c.beginPath(); c.arc(x, H * .58 - h, 3.6, 0, 7); c.fill();
+      c.shadowBlur = 0;
+    }
+  }
+
+  // ---- generic knob/fader controller: drag, wheel, dblclick-reset ----
+  function formatVal(el, val) {
+    const fmt = el.dataset.format;
+    if (fmt === 'pan') {
+      const r = Math.round(val);
+      if (Math.abs(r) < 2) return '<C>';
+      return r < 0 ? `<L${Math.abs(r)}>` : `<R${r}>`;
+    }
+    if (fmt === 'tune') {
+      const r = Math.round(val);
+      return (r > 0 ? '+' : '') + r + ' st';
+    }
+    if (fmt === 'db') {
+      if (val <= (parseFloat(el.dataset.min) + 0.05)) return '−∞ dB';
+      return (val >= 0 ? '+' : '') + val.toFixed(1) + ' dB';
+    }
+    const dec = parseInt(el.dataset.decimals || '0', 10);
+    const unit = el.dataset.unit || '';
+    return val.toFixed(dec) + unit;
+  }
+
+  function wireKnob(el) {
+    const min = parseFloat(el.dataset.min), max = parseFloat(el.dataset.max);
+    let val = parseFloat(el.dataset.val);
+    const plate = document.getElementById(el.dataset.target);
+    function paint() {
+      const angle = -135 + (val - min) / (max - min) * 270;
+      el.style.setProperty('--a', angle + 'deg');
+      if (plate) plate.textContent = formatVal(el, val);
+    }
+    paint();
+    let dragging = false, startY = 0, startVal = 0;
+    el.addEventListener('pointerdown', (e) => {
+      dragging = true; startY = e.clientY; startVal = val;
+      el.setPointerCapture(e.pointerId); e.preventDefault(); e.stopPropagation();
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const dy = startY - e.clientY;
+      const sens = e.shiftKey ? 640 : 160;
+      val = Math.min(max, Math.max(min, startVal + dy / sens * (max - min)));
+      paint();
+    });
+    el.addEventListener('pointerup', () => dragging = false);
+    el.addEventListener('pointercancel', () => dragging = false);
+    el.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      val = Math.min(max, Math.max(min, val + (e.deltaY < 0 ? 1 : -1) * (max - min) / 100));
+      paint();
+    }, { passive: false });
+    el.addEventListener('dblclick', () => { val = parseFloat(el.dataset.val); paint(); });
+  }
+
+  function wireFader(el) {
+    const handle = el.querySelector('b');
+    const min = parseFloat(el.dataset.min), max = parseFloat(el.dataset.max);
+    let val = parseFloat(el.dataset.val);
+    const plate = document.getElementById(el.dataset.target);
+    function paint() {
+      const pct = (val - min) / (max - min);
+      handle.style.top = ((1 - pct) * 100) + '%';
+      if (plate) plate.textContent = formatVal(el, val);
+    }
+    paint();
+    let dragging = false, startY = 0, startVal = 0, trackH = 0;
+    handle.addEventListener('pointerdown', (e) => {
+      dragging = true; startY = e.clientY; startVal = val; trackH = el.clientHeight || 44;
+      handle.setPointerCapture(e.pointerId); e.preventDefault(); e.stopPropagation();
+    });
+    handle.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const dy = e.clientY - startY;
+      val = Math.min(max, Math.max(min, startVal - dy / trackH * (max - min)));
+      paint();
+    });
+    handle.addEventListener('pointerup', () => dragging = false);
+    handle.addEventListener('pointercancel', () => dragging = false);
+    handle.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      val = Math.min(max, Math.max(min, val + (e.deltaY < 0 ? 1 : -1) * (max - min) / 60));
+      paint();
+    }, { passive: false });
+    handle.addEventListener('dblclick', () => { val = parseFloat(el.dataset.val); paint(); });
+  }
+
+  function initControls(root) {
+    root.querySelectorAll('[data-knob]').forEach(wireKnob);
+    root.querySelectorAll('[data-fader]').forEach(wireFader);
+  }
+
+  // threshold line: draggable up/down within the scope
+  (function () {
+    const scope = document.querySelector('.scope');
+    const line = document.getElementById('threshline');
+    let dragging = false;
+    line.addEventListener('pointerdown', (e) => { dragging = true; line.setPointerCapture(e.pointerId); e.preventDefault(); });
+    line.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const r = scope.getBoundingClientRect();
+      const pct = Math.min(88, Math.max(6, ((e.clientY - r.top) / r.height) * 100));
+      line.style.top = pct + '%';
+    });
+    line.addEventListener('pointerup', () => dragging = false);
+    line.addEventListener('pointercancel', () => dragging = false);
+  })();
+
+  // static detect-strip knobs
+  initControls(document);
+
+  // ---- mixer + pads model ----
+  const layerCols = ['#3d9bff', '#3fe0cf', '#a78bfa', '#f0b45a', '#31415c', '#31415c', '#31415c', '#31415c'];
+  const slots = [
+    { name: 'BODY', sample: 'Maple22_Deep_V8' }, { name: 'CRACK', sample: 'BirchCenter_Hard' },
+    { name: 'ROOM', sample: 'StudioB_Far_02' }, { name: 'SUB', sample: null },
+    { name: 'SLOT 5', sample: null }, { name: 'SLOT 6', sample: null }, { name: 'SLOT 7', sample: null }, { name: 'SLOT 8', sample: null }
+  ];
+  let selected = 0;
+
+  const mixer = document.getElementById('mixer');
+  const pads = document.getElementById('pads');
+
+  function miniWave(seed) {
+    s = seed; let d = '';
+    for (let i = 0; i < 30; i++) {
+      const a = Math.exp(-i / 9) * (0.2 + rnd() * 0.8) * 6;
+      d += `M ${i * 3.4 + 1} ${8 - a} L ${i * 3.4 + 1} ${8 + a} `;
+    }
+    return `<svg class="wv" viewBox="0 0 104 16" preserveAspectRatio="none"><path d="${d}" stroke="#5eb1ff" stroke-width="1.4" fill="none"/></svg>`;
+  }
+
+  function stripHTML(sl, i) {
+    const fdrVal = sl.sample ? -(i * 1.3 + 1.2) : -60;
+    return `
+      <div class="strip ${i === selected ? 'on' : ''} ${sl.sample ? '' : 'ghosted'}" data-i="${i}">
+        <div class="sname"><i style="background:${layerCols[i]}"></i>${sl.name}</div>
+        <div class="ptrow">
+          <div class="pcell"><span>PAN</span><div class="knob pan" data-knob data-target="pan${i}" data-format="pan" data-min="-100" data-max="100" data-val="0"><i></i></div><span class="plate" id="pan${i}">&lt;C&gt;</span></div>
+          <div class="pcell"><span>TUNE</span><div class="knob tune" data-knob data-target="tune${i}" data-format="tune" data-min="-12" data-max="12" data-val="0"><i></i></div><span class="plate" id="tune${i}">0 st</span></div>
+        </div>
+        <div class="smo"><div class="mbtn">S</div><div class="mbtn">M</div><div class="mbtn">Ø</div></div>
+        <div class="fadwrap"><div class="fad" data-fader data-target="fdr${i}" data-format="db" data-min="-60" data-max="12" data-val="${fdrVal}"><b></b></div></div>
+        <div class="db plate" id="fdr${i}">${fdrVal <= -59.9 ? '−∞ dB' : fdrVal.toFixed(1) + ' dB'}</div>
+      </div>`;
+  }
+  function padHTML(sl, i) {
+    return sl.sample
+      ? `<div class="pad loaded ${i === selected ? 'on' : ''}" data-i="${i}"><span class="idx">${i + 1}</span>${miniWave(i + 21)}<b>${sl.sample}</b></div>`
+      : `<div class="pad ${i === selected ? 'on' : ''}" data-i="${i}"><span class="idx">${i + 1}</span><small>DROP<br>SAMPLE</small></div>`;
+  }
+
+  function buildAll() {
+    mixer.innerHTML = slots.map(stripHTML).join('');
+    pads.innerHTML = slots.map(padHTML).join('');
+    initControls(mixer);
+  }
+
+  function selectSlot(i) {
+    selected = i;
+    mixer.querySelectorAll('.strip').forEach((el) => el.classList.toggle('on', +el.dataset.i === i));
+    pads.querySelectorAll('.pad').forEach((el) => el.classList.toggle('on', +el.dataset.i === i));
+  }
+
+  function loadSample(i, name) {
+    slots[i].sample = name;
+    const stripEl = mixer.querySelector(`.strip[data-i="${i}"]`);
+    const padEl = pads.querySelector(`.pad[data-i="${i}"]`);
+    const tmp = document.createElement('div'); tmp.innerHTML = stripHTML(slots[i], i);
+    const newStrip = tmp.firstElementChild;
+    stripEl.replaceWith(newStrip);
+    padEl.outerHTML = padHTML(slots[i], i);
+    initControls(newStrip);
+    selectSlot(i);
+  }
+
+  // delegated events survive strip/pad replacement — no rebinding needed
+  mixer.addEventListener('click', (e) => {
+    const mbtn = e.target.closest('.mbtn');
+    if (mbtn) {
+      mbtn.classList.toggle('on');
+      if (mbtn.textContent.trim() === 'M') mbtn.closest('.strip').classList.toggle('ghosted', mbtn.classList.contains('on'));
+      return;
+    }
+    const strip = e.target.closest('.strip');
+    if (strip) selectSlot(+strip.dataset.i);
+  });
+  pads.addEventListener('click', (e) => {
+    const pad = e.target.closest('.pad');
+    if (pad) selectSlot(+pad.dataset.i);
+  });
+  pads.addEventListener('dragover', (e) => {
+    const pad = e.target.closest('.pad');
+    if (pad) { e.preventDefault(); pad.classList.add('dragover'); }
+  });
+  pads.addEventListener('dragleave', (e) => {
+    const pad = e.target.closest('.pad');
+    if (pad) pad.classList.remove('dragover');
+  });
+  pads.addEventListener('drop', (e) => {
+    const pad = e.target.closest('.pad');
+    if (!pad) return;
+    e.preventDefault(); pad.classList.remove('dragover');
+    const name = e.dataTransfer.getData('text/plain');
+    if (name) loadSample(+pad.dataset.i, name.replace(/\.\w+$/, ''));
+  });
+
+  buildAll();
+
+  // browser files (draggable)
+  const files = [
+    ['Maple22_Deep_V8.wav', '0.42s'], ['Maple22_Tight_V3.wav', '0.31s'],
+    ['BirchCenter_Hard.wav', '0.38s'], ['BrassRing_Open.wav', '0.55s'],
+    ['FeltBeater_24.wav', '0.47s'], ['StudioB_Far_02.wav', '0.61s'],
+    ['DryRoom_Kick.wav', '0.52s'], ['SubBloom_55.wav', '0.66s'],
+    ['TightSnap_V2.wav', '0.29s'], ['DeepShell_M80.wav', '0.44s']
+  ];
+  const fl = document.getElementById('filelist');
+  fl.insertAdjacentHTML('beforeend', files.map((f) =>
+    `<div class="frow" draggable="true" data-f="${f[0]}"><em>▶</em>${f[0]}<small>${f[1]}</small></div>`).join(''));
+  fl.querySelectorAll('.frow').forEach((r) => {
+    r.ondragstart = (e) => { e.dataTransfer.setData('text/plain', r.dataset.f); r.classList.add('dragging'); };
+    r.ondragend = () => r.classList.remove('dragging');
+  });
+
+  document.querySelectorAll('[data-nav]').forEach((b) => b.onclick = () => {
+    document.querySelectorAll('[data-nav]').forEach((x) => x.classList.remove('on')); b.classList.add('on');
+  });
+</script>

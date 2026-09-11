@@ -246,7 +246,7 @@ function header() {
   const outPct = bridge.isLive
     ? clamp(Math.round((snap.outLevel ?? 0) * 100), 2, 100)
     : ui.playing ? 72 : snap.hasAudio ? 14 : 4;
-  return `<header><button class="brand" data-tab="DETECT" aria-label="DRUMSHIFT home">DRUM<span>SHIFT</span></button><button class="preset" data-action="load-audio" title="${bridge.isLive ? 'Plugin listens to the track input' : 'Load source audio'}">${presetLabel} <b>⌄</b></button><nav aria-label="Workspaces">${['DETECT', 'LAYERS', 'SHAPE', 'EXPORT'].map((t) => `<button data-tab="${t}" class="${ui.tab === t ? 'active' : ''}">${t}</button>`).join('')}</nav><div class="header-tools"><button data-action="ab" disabled title="A/B snapshots arrive with host integration">A/B</button><button data-action="undo" title="Undo" ${snap.canUndo ? '' : 'disabled'}>${icon('undo')}</button><button data-action="redo" title="Redo" ${snap.canRedo ? '' : 'disabled'}>${icon('redo')}</button><button data-action="settings" title="Audio settings">${icon('gear')}</button><div class="out"><span>OUT</span><i><b style="width:${outPct}%"></b></i></div><button class="power ${snap.parameters['global.bypass'] ? '' : 'active'}" aria-label="Bypass" aria-pressed="${snap.parameters['global.bypass']}" data-action="bypass">◉</button></div></header>`;
+  return `<header><button class="brand" data-tab="DETECT" aria-label="DRUMSHIFT home">DRUM<span>SHIFT</span></button><button class="preset" data-action="load-audio" title="${bridge.isLive ? 'Plugin listens to the track input' : 'Load source audio'}">${presetLabel} <b>⌄</b></button><nav aria-label="Workspaces">${['DETECT', 'SHAPE', 'EXPORT'].map((t) => `<button data-tab="${t}" class="${ui.tab === t ? 'active' : ''}">${t}</button>`).join('')}</nav><div class="header-tools"><button data-action="ab" disabled title="A/B snapshots arrive with host integration">A/B</button><button data-action="undo" title="Undo" ${snap.canUndo ? '' : 'disabled'}>${icon('undo')}</button><button data-action="redo" title="Redo" ${snap.canRedo ? '' : 'disabled'}>${icon('redo')}</button><button data-action="settings" title="Audio settings">${icon('gear')}</button><div class="out"><span>OUT</span><i><b style="width:${outPct}%"></b></i></div><button class="power ${snap.parameters['global.bypass'] ? '' : 'active'}" aria-label="Bypass" aria-pressed="${snap.parameters['global.bypass']}" data-action="bypass">◉</button></div></header>`;
 }
 
 function leftRail() {
@@ -330,15 +330,25 @@ function sampleLibraryRows(snap) {
   return `<div class="no-samples"><b>No matching samples</b><span>Try another search or add a folder.</span></div>`;
 }
 
+// Sample browser: always visible (no more SAMPLES/LAYERS toggle) — mixing
+// now happens in the persistent layer row below the hit map, so this panel
+// is purely "what sound goes on the selected layer next".
 function layerRack() {
   const snap = bridge.getSnapshot();
-  return `<aside class="layer-rack panel ${ui.drawer ? 'open' : ''}"><div class="rack-mode"><div><button data-rack="samples" class="${ui.browserOpen ? 'active' : ''}">SAMPLES</button><button data-rack="layers" class="${!ui.browserOpen ? 'active' : ''}">LAYERS</button></div><button class="rack-close" data-action="drawer" aria-label="Close layer drawer">${icon('close')}</button></div>${ui.browserOpen
-    ? `<section class="quick-browser"><div class="browser-purpose"><span>Choose the sound that will replace each detected hit</span><b>ASSIGN TO LAYER ${ui.selectedLayer + 1} · ${snap.layers[ui.selectedLayer].name}</b></div><div class="quick-search">${icon('search')}<input data-sample-search aria-label="Search user samples" placeholder="Search your samples" value="${ui.sampleQuery}"></div><div class="library-path">${bridge.isLive && snap.folder ? `<button data-action="pick-folder" title="${escAttr(snap.folder.root)}">${escAttr(snap.folder.rootName.toUpperCase())}</button><span>›</span><button>${snap.folder.files.length} FILES</button>` : `<button>USER SAMPLES</button><span>›</span><button>${snap.profile.toUpperCase()}S</button>`}<button class="folder" data-action="${bridge.isLive ? 'pick-folder' : 'add-samples'}">＋ FOLDER</button></div><div class="quick-results">${sampleLibraryRows(snap)}</div><button class="import-samples" data-action="${bridge.isLive ? 'pick-folder' : 'add-samples'}">${icon('plus')} ${bridge.isLive ? 'BROWSE SAMPLE FOLDER' : 'ADD SAMPLE FOLDER'}</button></section>`
-    : `<section class="rack-layers">${snap.layers.map((l, i) => {
-      const anySolo = snap.layers.some((x) => x.solo);
-      const wavData = l.hasUserSample ? bridge.layers[i].buffer : getVoice(l.role, 0, 8000);
-      return `<article class="layer ${i === ui.selectedLayer ? 'selected-layer' : ''} ${anySolo && !l.solo ? 'dim' : ''} ${l.mute ? 'muted' : ''}" style="--accent:${l.color}" data-select-layer="${i}"><div class="accent"></div><b class="index">${i + 1}</b><div class="layer-name"><strong>${l.name}</strong><small>${l.sample}${l.hasUserSample ? '' : ' · FACTORY'}</small></div><button data-solo="${i}" class="${l.solo ? 'on' : ''}" aria-pressed="${l.solo}">S</button><button data-mute="${i}" class="${l.mute ? 'on' : ''}" aria-pressed="${l.mute}">M</button><div class="mini-wave">${arrayWaveSvg(wavData, l.color)}</div><div class="mini-level"><i style="--angle:${-135 + (l.gain + 12) / 24 * 270}deg"></i><small>${l.gain.toFixed(1)} dB</small></div><button class="swap" data-rack="samples" title="Browse replacement samples">${icon('swap')}</button></article>`;
-    }).join('')}<button class="add-layer" data-action="add-samples">${icon('plus')} ADD LAYER</button></section>`}</aside>`;
+  return `<aside class="layer-rack panel ${ui.drawer ? 'open' : ''}"><div class="rack-mode"><label>SAMPLE BROWSER</label><button class="rack-close" data-action="drawer" aria-label="Close sample browser">${icon('close')}</button></div><section class="quick-browser"><div class="browser-purpose"><span>Choose the sound that will replace each detected hit</span><b>ASSIGN TO LAYER ${ui.selectedLayer + 1} · ${snap.layers[ui.selectedLayer].name}</b></div><div class="quick-search">${icon('search')}<input data-sample-search aria-label="Search user samples" placeholder="Search your samples" value="${ui.sampleQuery}"></div><div class="library-path">${bridge.isLive && snap.folder ? `<button data-action="pick-folder" title="${escAttr(snap.folder.root)}">${escAttr(snap.folder.rootName.toUpperCase())}</button><span>›</span><button>${snap.folder.files.length} FILES</button>` : `<button>USER SAMPLES</button><span>›</span><button>${snap.profile.toUpperCase()}S</button>`}<button class="folder" data-action="${bridge.isLive ? 'pick-folder' : 'add-samples'}">＋ FOLDER</button></div><div class="quick-results">${sampleLibraryRows(snap)}</div><button class="import-samples" data-action="${bridge.isLive ? 'pick-folder' : 'add-samples'}">${icon('plus')} ${bridge.isLive ? 'BROWSE SAMPLE FOLDER' : 'ADD SAMPLE FOLDER'}</button></section></aside>`;
+}
+
+// The four real layers, always visible as a mixer row under the hit map —
+// this replaces the old LAYERS tab. Click a card to make it the assign
+// target in the browser above; drop a file directly on a card to load and
+// assign it in one motion.
+function mixerRow() {
+  const snap = bridge.getSnapshot();
+  const anySolo = snap.layers.some((x) => x.solo);
+  return snap.layers.map((l, i) => {
+    const wavData = l.hasUserSample ? bridge.layers[i].buffer : getVoice(l.role, 0, 8000);
+    return `<article class="layer ${i === ui.selectedLayer ? 'selected-layer' : ''} ${anySolo && !l.solo ? 'dim' : ''} ${l.mute ? 'muted' : ''}" style="--accent:${l.color}" data-select-layer="${i}"><div class="accent"></div><b class="index">${i + 1}</b><div class="layer-name"><strong>${l.name}</strong><small>${l.sample}${l.hasUserSample ? ` · <button data-action="clear-layer-sample" data-layer="${i}" style="all:unset;cursor:pointer;text-decoration:underline">RESET</button>` : ' · FACTORY'}</small></div><button data-solo="${i}" class="${l.solo ? 'on' : ''}" aria-pressed="${l.solo}">S</button><button data-mute="${i}" class="${l.mute ? 'on' : ''}" aria-pressed="${l.mute}">M</button><div class="mini-wave">${arrayWaveSvg(wavData, l.color)}</div><div class="mini-level"><i style="--angle:${-135 + (l.gain + 12) / 24 * 270}deg"></i><small>${l.gain.toFixed(1)} dB</small></div></article>`;
+  }).join('');
 }
 
 function alignment() {
@@ -356,14 +366,7 @@ function alignment() {
 }
 
 function detect() {
-  return `<div class="workspace detect">${leftRail()}${hitMap()}<button class="drawer-toggle" data-action="drawer">${icon('menu')} LAYERS</button>${layerRack()}</div>${alignment()}`;
-}
-
-function layersScreen() {
-  const snap = bridge.getSnapshot();
-  const l = snap.layers[ui.selectedLayer];
-  const layerWave = l.hasUserSample ? bridge.layers[ui.selectedLayer].buffer : getVoice(l.role, 0, 8000);
-  return `<div class="workspace two-col"><aside class="browser panel"><div class="section-title"><span>SAMPLE LIBRARY</span><small>${snap.userLibrary.length} USER FILES</small></div><div class="search">${icon('search')}<input data-sample-search aria-label="Search samples" placeholder="Search your samples" value="${ui.sampleQuery}"></div><div class="filters"><button class="active">${snap.profile.toUpperCase()}</button><button data-action="add-samples">＋ IMPORT</button></div><div class="results quick-results">${sampleLibraryRows(snap)}</div><button class="import-samples" data-action="${bridge.isLive ? 'pick-folder' : 'add-samples'}">${icon('plus')} ${bridge.isLive ? 'BROWSE SAMPLE FOLDER' : 'ADD SAMPLE FOLDER'}</button></aside><section class="layer-editor panel"><div class="layer-tabs">${snap.layers.map((x, i) => `<button class="${i === ui.selectedLayer ? 'active' : ''}" style="--accent:${x.color}" data-select-layer="${i}">${i + 1} ${x.name}</button>`).join('')}</div><div class="editor-grid"><article class="velocity card"><label>VELOCITY MAP</label><div class="big-wave">${arrayWaveSvg(layerWave, l.color, 160)}<i style="left:68%"></i></div><div class="zones"><span>1–42</span><span>43–82</span><span>83–127</span></div></article><article class="rr card"><label>ROUND ROBIN ${l.hasUserSample ? '· SINGLE SHOT' : ''}</label><div>${[1, 2, 3, 4].map((n) => `<button class="${n === 1 ? 'active' : ''}" data-audition-rr="${n - 1}" ${l.hasUserSample && n > 1 ? 'disabled' : ''}><b>RR ${n}</b>${arrayWaveSvg(l.hasUserSample ? (n === 1 ? layerWave : null) : getVoice(l.role, n - 1, 8000), n === 1 ? '#d9a94a' : '#697078')}</button>`).join('')}</div></article><article class="mixer card"><label>LAYER MIX</label>${snap.layers.map((x, i) => `<div><span>${x.name}</span><i><b style="height:${clamp((x.gain + 24) / 36 * 100, 5, 100)}%"></b></i><small>${x.gain.toFixed(1)} dB</small></div>`).join('')}</article><article class="envelope card"><label>ENVELOPE · V1.1</label><svg viewBox="0 0 100 40" preserveAspectRatio="none"><path d="M0 38 L8 4 L20 8 L32 19 L70 27 L100 38"/></svg><div class="micro-controls"><span>A 2ms</span><span>H 8ms</span><span>D 84ms</span><span>R 240ms</span></div></article><article class="routing card"><label>VARIATION & ROUTING</label><p><span>SEED</span><b>1 · DETERMINISTIC</b></p><p><span>MIDI NOTE</span><b>${noteLabel(snap)}</b></p><p><span>OUTPUT</span><b>MAIN</b></p><p><span>SAMPLE</span><b>${l.hasUserSample ? 'USER' : 'FACTORY'}${l.hasUserSample ? ` · <button data-action="clear-layer-sample" style="all:unset;cursor:pointer;text-decoration:underline">RESET</button>` : ''}</b></p></article></div></section></div>${alignment()}`;
+  return `<div class="workspace detect">${leftRail()}${hitMap()}<button class="drawer-toggle" data-action="drawer">${icon('menu')} SAMPLES</button>${layerRack()}<div class="mixer-row">${mixerRow()}</div></div>${alignment()}`;
 }
 
 function noteLabel(snap) {
@@ -406,7 +409,7 @@ function exportScreen() {
 // --- Render + persistence --------------------------------------------------
 
 function render() {
-  app.innerHTML = `<div class="shell">${header()}<div class="content">${ui.tab === 'DETECT' ? detect() : ui.tab === 'LAYERS' ? layersScreen() : ui.tab === 'SHAPE' ? shape() : exportScreen()}</div><div class="toast ${ui.toast ? 'show' : ''}">${ui.toast}</div></div>`;
+  app.innerHTML = `<div class="shell">${header()}<div class="content">${ui.tab === 'DETECT' ? detect() : ui.tab === 'SHAPE' ? shape() : exportScreen()}</div><div class="toast ${ui.toast ? 'show' : ''}">${ui.toast}</div></div>`;
   applyNativeCapabilityLabels();
   bind();
 }
@@ -501,6 +504,18 @@ async function importSampleFiles(files) {
   setToast(ok ? `${ok} sample${ok > 1 ? 's' : ''} added to library` : 'No supported audio files');
 }
 
+// Drop a file straight onto a mixer card: import it and assign it to that
+// layer in one motion, instead of routing through the browser panel.
+async function importAndAssign(file, layerIndex) {
+  const dec = await decodeFile(file);
+  if (!dec) { setToast(`Unsupported file: ${file.name}`); return; }
+  const added = bridge.addUserSample(file.name, dec.samples, dec.sampleRate);
+  if (added.status !== 'ok') { setToast(added.message || 'Could not add sample'); return; }
+  const r = bridge.assignSampleToLayer(added.id, layerIndex);
+  ui.selectedLayer = layerIndex;
+  if (r.status === 'ok') { persist(); render(); setToast(`${file.name} assigned to Layer ${layerIndex + 1}`); }
+}
+
 function pickFile({ multiple = false, onpick }) {
   const input = document.createElement('input');
   input.type = 'file';
@@ -534,7 +549,7 @@ const PROFILE_CYCLE = ['Kick', 'Snare', 'Tom', 'Floor Tom', 'Percussion', 'Custo
 const AUDITION_CYCLE = ['blend', 'original', 'replacement', 'difference'];
 const ALIGN_CYCLE = ['Phase', 'Transient', 'Manual'];
 
-function actions(a) {
+function actions(a, el) {
   const snap = bridge.getSnapshot();
   switch (a) {
     case 'learn': {
@@ -592,8 +607,10 @@ function actions(a) {
       if (bridge.isLive) bridge.requestUserSamples(ui.selectedLayer);
       else pickFile({ multiple: true, onpick: importSampleFiles });
       break;
-    case 'clear-layer-sample':
-      bridge.clearLayerSample(ui.selectedLayer); persist(); render(); break;
+    case 'clear-layer-sample': {
+      const idx = el?.dataset.layer != null ? +el.dataset.layer : ui.selectedLayer;
+      bridge.clearLayerSample(idx); persist(); render(); break;
+    }
     case 'frequencyFocus':
       bridge.setFrequencyFocus({ enabled: !snap.focus.enabled }); persist(); render(); break;
     case 'focusListen': {
@@ -767,7 +784,7 @@ function bind() {
   document.querySelectorAll('[data-input="filename"]').forEach((inp) => inp.onchange = () => { ui.filename = inp.value; });
 
   document.querySelectorAll('[data-action]').forEach((b) => {
-    b.onclick = (e) => { e.stopPropagation(); actions(b.dataset.action); };
+    b.onclick = (e) => { e.stopPropagation(); actions(b.dataset.action, b); };
     if (b.dataset.action === 'drag-midi') {
       b.ondragstart = (e) => {
         const r = currentMidi();
@@ -860,15 +877,17 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// Drag & drop: single file over the hit map loads as source; audio files
-// dropped on the rack/browser import as samples.
+// Drag & drop: a file dropped directly on a mixer card loads and assigns it
+// to that layer; on the browser/rack it imports to the library; over the hit
+// map it loads as source (offline) or is treated as sample import (plugin,
+// since the source there is always the live track input).
 window.addEventListener('dragover', (e) => { e.preventDefault(); });
 window.addEventListener('drop', (e) => {
   e.preventDefault();
   const files = [...(e.dataTransfer?.files || [])];
   if (!files.length) return;
-  // In the plugin, dropped audio is always replacement-sample import — the
-  // source is the live track input.
+  const layerCard = e.target.closest?.('.layer[data-select-layer]');
+  if (layerCard) { importAndAssign(files[0], +layerCard.dataset.selectLayer); return; }
   if (bridge.isLive) { importSampleFiles(files); return; }
   const overBrowser = e.target.closest?.('.layer-rack, .browser');
   if (overBrowser) importSampleFiles(files);
