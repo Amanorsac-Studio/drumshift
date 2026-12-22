@@ -320,7 +320,9 @@ jobs:
             pkgbuild --analyze --root "root-$1" "$1.plist"
             # Install to the fixed folder; never let Installer "relocate" it to
             # wherever another copy of the bundle happens to be.
-            /usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" "$1.plist"
+            # (pkgbuild lists no component for a .vst3, so there is nothing to set.)
+            /usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" "$1.plist" 2>/dev/null \
+              || echo "  $1: no relocatable bundle entry"
             pkgbuild --root "root-$1" --component-plist "$1.plist" \
                      --identifier "com.amanorsac.drumshift.$1" --version "$VERSION" \
                      --install-location "$3" "pkgs/DRUMSHIFT-$1.pkg"
