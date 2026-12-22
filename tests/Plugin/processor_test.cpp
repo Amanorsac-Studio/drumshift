@@ -12,6 +12,13 @@ static int failures = 0;
 
 static const double kRate = 48000.0;
 
+// The engine under test, with the licence gate held open: these tests are
+// about detection and playback, and must not need a licence server.
+struct TestProcessor : DrumshiftProcessor
+{
+    bool licenseAllowsProcessing() const noexcept override { return true; }
+};
+
 // A close-mic drum hit: pitch-dropping body plus a short noise click.
 static void addHit (std::vector<float>& x, int at, float amp, float f0, float f1, float decay, float noise)
 {
@@ -28,14 +35,14 @@ static void addHit (std::vector<float>& x, int at, float amp, float f0, float f1
     }
 }
 
-static juce::File writeOneShot (const juce::String& name, float freq)
+static juce::File writeOneShot (const juce::String& name, float freq, float amp = 0.8f)
 {
     auto file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile (name);
     file.deleteFile();
     const int n = (int) (kRate * 0.25);
     juce::AudioBuffer<float> buf (1, n);
     for (int i = 0; i < n; ++i)
-        buf.setSample (0, i, 0.8f * (float) std::sin (2.0 * 3.14159265358979 * freq * i / kRate) * std::exp (-(float) i / (float) kRate * 12.0f));
+        buf.setSample (0, i, amp * (float) std::sin (2.0 * 3.14159265358979 * freq * i / kRate) * std::exp (-(float) i / (float) kRate * 12.0f));
     juce::WavAudioFormat wav;
     auto stream = std::unique_ptr<juce::OutputStream> (file.createOutputStream());
     auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions().withSampleRate (kRate).withNumChannels (1).withBitsPerSample (24));
@@ -93,7 +100,7 @@ int main()
     for (int block : { 64, 512, 2048 })
         for (const auto& d : drums)
         {
-            DrumshiftProcessor p;
+            TestProcessor p;
             p.setPlayConfigDetails (2, 2, kRate, block);
             p.prepareToPlay (kRate, block);
             std::vector<float> in ((size_t) (lead + hits * gap + block * 4), 0.0f);
@@ -121,12 +128,12 @@ int main()
 
     // Session round trip: a fresh instance restored from saved state triggers the same sample.
     {
-        DrumshiftProcessor a;
+        TestProcessor a;
         a.setPlayConfigDetails (2, 2, kRate, 512); a.prepareToPlay (kRate, 512);
         a.loadSlotFromFile (2, sample);
         juce::MemoryBlock state; a.getStateInformation (state);
 
-        DrumshiftProcessor b;
+        TestProcessor b;
         b.setPlayConfigDetails (2, 2, kRate, 512);
         b.setStateInformation (state.getData(), (int) state.getSize());   // hosts often restore before prepare
         b.prepareToPlay (kRate, 512);
@@ -148,13 +155,72 @@ int main()
 
     // A missing file must not crash or load.
     {
-        DrumshiftProcessor p; p.setPlayConfigDetails (2, 2, kRate, 512); p.prepareToPlay (kRate, 512);
+        TestProcessor p; p.setPlayConfigDetails (2, 2, kRate, 512); p.prepareToPlay (kRate, 512);
         CHECK (! p.loadSlotFromFile (0, juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("drumshift_missing.wav")), "a missing file is refused");
         auto junk = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("drumshift_junk.wav");
         junk.replaceWithText ("RIFF this is not audio");
         CHECK (! p.loadSlotFromFile (0, junk), "a corrupt file is refused");
         junk.deleteFile();
     }
+
+    // Velocity layers: three samples on one channel, loaded out of order.
+    {
+        auto soft = writeOneShot ("drumshift_vel_c.wav", 500.0f, 0.2f);
+        auto mid  = writeOneShot ("drumshift_vel_a.wav", 1000.0f, 0.5f);
+        auto loud = writeOneShot ("drumshift_vel_b.wav", 2000.0f, 0.9f);
+        TestProcessor p; p.setPlayConfigDetails (2, 2, kRate, 512); p.prepareToPlay (kRate, 512);
+        CHECK (p.loadSlotFromFiles (0, { loud, soft, mid }) == 3, "three velocity layers load onto one channel");
+        const auto names = p.getSlotZoneNames (0);
+        CHECK (names.size() == 3 && names[0] == "drumshift_vel_c" && names[2] == "drumshift_vel_b", "velocity layers are ordered soft to loud by level");
+
+        const int at = (int) (kRate * 0.5), win = (int) (kRate * 0.03);
+        // Velocity is relative to the loudest recent hit, so the soft hit has
+        // to follow a loud one: on its own it would be the loudest so far.
+        const int softAt = (int) (kRate * 1.5);
+        std::vector<float> quiet ((size_t) (kRate * 2.2), 0.0f), hard ((size_t) (kRate * 1.2), 0.0f);
+        addHit (quiet, at,     0.9f, 150.0f, 55.0f, 18.0f, 0.15f);
+        addHit (quiet, softAt, 0.1f, 150.0f, 55.0f, 18.0f, 0.15f);
+        addHit (hard,  at, 0.95f, 150.0f, 55.0f, 18.0f, 0.15f);
+        p.apvts.getParameter ("mix.replace")->setValueNotifyingHost (1.0f);
+        auto q = run (p, quiet, 512);
+        const float q500 = tone (q, softAt, win, 500.0f), q2k = tone (q, softAt, win, 2000.0f);
+        std::printf ("   soft hit: 500 Hz %.4f, 2 kHz %.4f\n", q500, q2k);
+        CHECK (q500 > 0.002f && q500 > q2k * 4.0f, "a soft hit plays the soft layer");
+        TestProcessor p2; p2.setPlayConfigDetails (2, 2, kRate, 512); p2.prepareToPlay (kRate, 512);
+        p2.loadSlotFromFiles (0, { loud, soft, mid });
+        auto h = run (p2, hard, 512);
+        const float h500 = tone (h, at, win, 500.0f), h2k = tone (h, at, win, 2000.0f);
+        CHECK (h2k > 0.02f && h2k > h500 * 4.0f, "a hard hit plays the loud layer");
+
+        // Saved with the session, restored in order.
+        juce::MemoryBlock state; p.getStateInformation (state);
+        TestProcessor r; r.setPlayConfigDetails (2, 2, kRate, 512); r.prepareToPlay (kRate, 512);
+        r.setStateInformation (state.getData(), (int) state.getSize());
+        CHECK (r.getSlotZoneNames (0) == names, "velocity layers are restored with the session");
+
+        CHECK (p.removeSlotZone (0, 0) && p.getSlotZoneNames (0).size() == 2, "a velocity layer can be removed");
+        CHECK (p.addSlotFile (0, soft) && p.getSlotZoneNames (0).size() == 3 && p.getSlotZoneNames (0)[0] == "drumshift_vel_c", "a velocity layer can be added back");
+        soft.deleteFile(); mid.deleteFile(); loud.deleteFile();
+    }
+
+   #if DRUMSHIFT_LICENSING
+    // The licence gate: an unlicensed plug-in passes its input through and
+    // triggers nothing. (Skipped on a machine that holds a real licence.)
+    {
+        DrumshiftProcessor p; p.setPlayConfigDetails (2, 2, kRate, 512); p.prepareToPlay (kRate, 512);
+        if (! p.isLicensed())
+        {
+            p.loadSlotFromFile (0, sample);
+            std::vector<float> in ((size_t) (kRate * 1.2), 0.0f);
+            addHit (in, (int) (kRate * 0.5), 0.6f, 150.0f, 55.0f, 18.0f, 0.15f);
+            auto out = run (p, in, 512);
+            bool identical = true;
+            for (size_t i = 0; i + 512 < in.size(); ++i) identical = identical && out[i] == in[i];
+            CHECK (identical, "unlicensed: input passes through untouched");
+            CHECK (p.hitCount.load() == 0, "unlicensed: nothing triggers");
+        }
+    }
+   #endif
 
     sample.deleteFile();
     std::printf (failures == 0 ? "ALL PROCESSOR TESTS PASSED\n" : "%d PROCESSOR TEST(S) FAILED\n", failures);

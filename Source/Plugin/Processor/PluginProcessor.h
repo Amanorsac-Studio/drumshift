@@ -6,6 +6,15 @@
 #include "../../Engine/DetectionFilter.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 
+// Amanorsac licensing (License Integration Standard v1.1). On in every
+// release build; -DDRUMSHIFT_LICENSING=OFF gives an unlocked developer build.
+#ifndef DRUMSHIFT_LICENSING
+ #define DRUMSHIFT_LICENSING 1
+#endif
+#if DRUMSHIFT_LICENSING
+ #include "../../License/LicenseClient.h"
+#endif
+
 // DRUMSHIFT VST3/Standalone processor. Realtime path: input tap -> detector
 // -> voice triggers + MIDI out -> dry/replacement blend -> output trim.
 // Audio thread performs no allocation, locking, or file I/O.
@@ -42,6 +51,14 @@ public:
     // with the host session and with presets. Any non-audio thread.
     static bool decodeFileMono (const juce::File& file, double targetRate, std::vector<float>& out);
     bool loadSlotFromFile (int layer, const juce::File& file);
+    // Velocity layers: several files on one channel, ordered soft to loud
+    // (by measured level, or by file name when the files are normalised).
+    // Returns how many files were loaded (0 = slot left unchanged).
+    int loadSlotFromFiles (int layer, const juce::Array<juce::File>& files);
+    bool addSlotFile (int layer, const juce::File& file);
+    bool removeSlotZone (int layer, int zone);
+    juce::StringArray getSlotZoneNames (int layer) const;
+    juce::StringArray getSlotZonePaths (int layer) const;
     bool loadSlotFromMemory (int layer, const juce::String& name, std::vector<float> samplesAtEngineRate);
     void clearSlot (int layer);
     juce::String getSlotName (int layer) const;
@@ -53,6 +70,14 @@ public:
     void setSampleFolder (const juce::String& path);
 
     juce::AudioProcessorValueTreeState apvts;
+
+    // --- Licensing. isLicensed() is one atomic read (audio-thread safe).
+    // One client is shared by every DRUMSHIFT instance in the process, so
+    // activating in one window unlocks them all.
+    bool isLicensed() const noexcept;
+   #if DRUMSHIFT_LICENSING
+    amanorsacstudio::LicenseClient& getLicenseClient() noexcept { return *license; }
+   #endif
 
     // Meter values for the editor (relaxed atomics, written on audio thread).
     std::atomic<float> lastHitVelocity { 0.0f };
@@ -73,8 +98,16 @@ public:
     std::atomic<double>  currentSampleRate { 48000.0 };
     std::atomic<int> processingDepth { 0 };
 
+protected:
+    // The gate processBlock uses. Tests override it to exercise the engine
+    // without a licence server.
+    virtual bool licenseAllowsProcessing() const noexcept { return isLicensed(); }
+
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+   #if DRUMSHIFT_LICENSING
+    juce::SharedResourcePointer<amanorsacstudio::LicenseClient> license;
+   #endif
 
     drumshift::RealtimeDetector detector;
     drumshift::DetectionFilter detectFilter;
@@ -84,9 +117,9 @@ private:
     int pendingNoteOffSamples = -1;
     int pendingNote = 38;
 
-    bool installUserSample (int layer, std::vector<float> samples);
+    bool installUserZones (int layer, std::vector<std::vector<float>> zones);
     void restoreSlotsFromState();
-    struct Slot { juce::String name, path; };
+    struct Slot { juce::String name, path; juce::StringArray zoneNames, zonePaths; };
     std::array<Slot, drumshift::VoiceEngine::kLayers> slots;
     mutable juce::CriticalSection slotLock;
     double slotsPreparedRate = 0.0;

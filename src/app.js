@@ -263,8 +263,9 @@ const isShaped = (l) => l.attack !== SHAPE_DEFAULTS.attack || l.sustain < 1499.5
 // The sample name is filled in with textContent after render (see fillText).
 function boxHTML(l, i) {
   const state = l.hasUserSample ? 'loaded' : l.sampleMissing ? 'missing' : '';
-  return `<article class="box ${state} ${i === ui.selectedLayer ? 'active' : ''}" style="--c:${l.color}" data-select-layer="${i}" title="${l.hasUserSample ? 'Double-click to shape. Drop another sample to replace.' : 'Drop a sample here, or select this channel and press Enter in the browser.'}">
+  return `<article class="box ${state} ${i === ui.selectedLayer ? 'active' : ''}" style="--c:${l.color}" data-select-layer="${i}" title="${l.hasUserSample ? 'Double-click to shape. Drop a sample to replace it, or hold Shift while dropping to add a velocity layer.' : 'Drop a sample here, or select this channel and press Enter in the browser. Drop a folder for velocity layers.'}">
     ${isShaped(l) && l.hasUserSample ? '<span class="shapebadge" title="Shaped">S</span>' : ''}
+    ${l.hasUserSample && (l.zones?.length || 0) > 1 ? `<span class="velbadge" title="${l.zones.length} velocity layers, soft to loud">${l.zones.length} VEL</span>` : ''}
     ${l.hasUserSample || l.sampleMissing
       ? `<b data-box-name="${i}"></b>${l.sampleMissing ? '<small>file not found</small>' : ''}<button class="boxclear" data-clear-layer="${i}" aria-label="Remove sample from channel ${i + 1}" title="Remove sample">✕</button>`
       : `<small class="droplabel">DROP<br>SAMPLE</small>`}
@@ -338,11 +339,13 @@ function buildBrowser() {
   };
   flistEl.ondblclick = (e) => {
     const r = rowOf(e); if (!r || r.dataset.openDir) return;
-    loadRowToLayer(r, ui.selectedLayer);
+    loadRowToLayer(r, ui.selectedLayer, e.shiftKey);
   };
   flistEl.ondragstart = (e) => {
-    const r = rowOf(e); if (!r || r.dataset.openDir) { e.preventDefault(); return; }
+    const r = rowOf(e); if (!r || (r.dataset.openDir && !r.draggable)) { e.preventDefault(); return; }
     markInteraction(); gestureActive = true;
+    // A folder dragged onto a channel becomes that channel's velocity layers.
+    if (r.dataset.openDir) e.dataTransfer.setData('text/x-ds-folder', r.dataset.openDir);
     if (r.dataset.path) e.dataTransfer.setData('text/x-ds-path', r.dataset.path);
     if (r.dataset.sample) e.dataTransfer.setData('text/x-ds-sample', r.dataset.sample);
     e.dataTransfer.effectAllowed = 'copy';
@@ -376,11 +379,12 @@ function selectRow(r, { audition = false, scroll = false } = {}) {
   if (audition) auditionRow(r);
 }
 
-async function loadRowToLayer(r, layer) {
+// add = stack as another velocity layer on the channel (Shift), live mode only.
+async function loadRowToLayer(r, layer, add = false) {
   markInteraction();
   const path = r.dataset.path, sampleId = r.dataset.sample;
   ui.selectedLayer = layer;
-  if (path && bridge.isLive) { bridge.useFolderFile(path, layer); return; }
+  if (path && bridge.isLive) { bridge.useFolderFile(path, layer, add); return; }
   if (path && bridge.readFolderFileBytes) {
     const bytes = await bridge.readFolderFileBytes(path);
     if (!bytes) { setToast('Could not read file'); return; }
@@ -404,7 +408,7 @@ function browserKey(e) {
     const next = idx < 0 ? 0 : clamp(idx + (e.key === 'ArrowDown' ? 1 : -1), 0, rows.length - 1);
     selectRow(rows[next], { audition: ui.autoAudition, scroll: true });
   } else if (e.key === 'Enter' && idx >= 0) {
-    e.preventDefault(); loadRowToLayer(rows[idx], ui.selectedLayer);
+    e.preventDefault(); loadRowToLayer(rows[idx], ui.selectedLayer, e.shiftKey);
   } else if (e.key === ' ' && idx >= 0 && e.target !== searchEl) {
     e.preventDefault(); auditionRow(rows[idx]);
   }
@@ -479,7 +483,7 @@ function updateBrowser(snapIn) {
       frag.append(r);
     }
     for (const f of m.folders) {
-      const r = el('div', 'frow dirrow'); r.dataset.openDir = f.path;
+      const r = el('div', 'frow dirrow'); r.dataset.openDir = f.path; r.draggable = !!bridge.useFolderAsLayers;
       r.append(el('em', 'dir'), el('span', 'fname', f.name), el('small', '', '›'));
       frag.append(r);
     }
@@ -521,7 +525,7 @@ function updateBrowser(snapIn) {
   browserEl.querySelector('#bcount').textContent = m.pending ? '' : m.mode === 'search'
     ? `${nFiles} match${nFiles === 1 ? '' : 'es'}`
     : `${nFiles} sample${nFiles === 1 ? '' : 's'}${nDirs ? ` · ${nDirs} folder${nDirs === 1 ? '' : 's'}` : ''}`;
-  browserEl.querySelector('#bhint').textContent = nFiles ? `Enter → CH ${ui.selectedLayer + 1}` : '';
+  browserEl.querySelector('#bhint').textContent = nFiles ? `Enter → CH ${ui.selectedLayer + 1}${bridge.isLive ? ' · Shift+Enter adds a velocity layer' : ''}` : '';
 }
 
 // --- Transient-shape popup ---------------------------------------------------
@@ -557,6 +561,7 @@ function shapePopupHTML(snap) {
         <div class="spdivider"></div>
         <div class="spgroup">${shapeLayerKnob('dynamics', 'DYNAMICS', l)}${shapeLayerKnob('velocity', 'VELOCITY', l)}</div>
       </div>
+      ${(l.zones?.length || 0) > 1 ? `<div class="spzones"><div class="spzhead">VELOCITY LAYERS · SOFT TO LOUD</div><div id="spzonelist"></div></div>` : ''}
       <div class="spfoot">SUSTAIN at FULL plays the whole sample. Lower it to gate the tail, then RELEASE sets the fade. DYNAMICS and VELOCITY shape how hit strength maps to level.</div>
     </div>
   </div>`;
@@ -639,9 +644,19 @@ function settingsPopupHTML() {
           ? 'The browser opens on this folder every time, until you change it. Samples you load are saved with your session and with presets.'
           : 'Folder browsing needs a real filesystem. Open the plugin, the standalone or the desktop app.'}</p>
         ${bridge.isLive ? '<button class="widebtn" data-action="audio-settings">AUDIO DEVICE SETTINGS</button>' : ''}
+        ${licenseSettingsHTML()}
       </div>
     </div>
   </div>`;
+}
+
+// Licence row in Settings: which key is active here, and the way to move it.
+function licenseSettingsHTML() {
+  const lic = bridge.getSnapshot().license;
+  if (!lic?.enabled || !lic.licensed) return '';
+  return `<label class="setting-label" style="margin-top:16px">LICENCE</label>
+    <div class="licenserow"><span>${lic.key.replace(/[^A-Z0-9·-]/g, '')}</span><button data-action="deactivate-license">DEACTIVATE THIS DEVICE</button></div>
+    <p class="setting-note">${lic.expiring ? `Connect to the internet within ${Math.max(0, lic.days)} days to keep this licence active. ` : ''}Deactivating frees this computer's seat so you can use the key on another one.</p>`;
 }
 
 function closePresets() { ui.presetsOpen = false; render(); }
@@ -674,13 +689,69 @@ function buildShell() {
   app.querySelector('.body').append(browserEl);
   app.querySelector('[data-action="open-settings"]').onclick = () => { ui.settingsOpen = true; render(); };
   app.querySelector('[data-action="open-presets"]').onclick = () => { ui.presetsOpen = true; render(); };
+  buildLicenseGate();
+}
+
+// --- Licence gate -------------------------------------------------------------
+// Shown over the whole interface until the plugin reports a verified licence.
+// The page never decides that itself: it follows snap.license.licensed.
+let gateEl = null;
+function buildLicenseGate() {
+  gateEl = el('div', 'licensegate');
+  gateEl.hidden = true;
+  gateEl.innerHTML = `<form class="licensecard" autocomplete="off">
+      <b class="appname">DRUM<i>SHIFT</i></b>
+      <h2>Activate DRUMSHIFT</h2>
+      <p>Paste the licence key from your account at <u>amanorsac.studio/my-apps</u>.</p>
+      <input type="text" id="licenseKey" placeholder="XXXX-XXXX-XXXX-XXXX" maxlength="32" spellcheck="false" autocapitalize="characters" aria-label="Licence key">
+      <button type="submit" id="licenseGo">ACTIVATE</button>
+      <div class="licensemsg" id="licenseMsg" role="status" aria-live="polite"></div>
+      <small>One key covers two computers. Until it is activated, audio passes through unchanged.</small>
+    </form>`;
+  app.querySelector('.unit').append(gateEl);
+  const input = gateEl.querySelector('#licenseKey'), go = gateEl.querySelector('#licenseGo'), msg = gateEl.querySelector('#licenseMsg');
+  input.oninput = () => { input.value = input.value.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 32); };
+  input.onkeydown = (e) => e.stopPropagation();
+  gateEl.querySelector('form').onsubmit = (e) => {
+    e.preventDefault();
+    const key = input.value.trim();
+    if (!key) { msg.className = 'licensemsg bad'; msg.textContent = 'Enter your licence key.'; return; }
+    go.disabled = true; msg.className = 'licensemsg'; msg.textContent = 'Checking…';
+    bridge.activateLicense?.(key);
+  };
+  window.addEventListener('ds-license-result', (e) => {
+    go.disabled = false;
+    msg.className = `licensemsg ${e.detail.ok ? 'good' : 'bad'}`;
+    msg.textContent = e.detail.message;
+    if (e.detail.ok) input.value = '';
+  });
+}
+function updateLicenseGate(snap) {
+  if (!gateEl) return;
+  const locked = !!snap.license?.enabled && !snap.license.licensed;
+  if (gateEl.hidden === !locked) return;
+  gateEl.hidden = !locked;
+  if (locked) setTimeout(() => gateEl.querySelector('#licenseKey')?.focus(), 30);
 }
 
 // User-provided strings go in as text, never as markup.
 function fillText(snap) {
   mainEl.querySelectorAll('[data-box-name]').forEach((b) => { b.textContent = snap.layers[+b.dataset.boxName]?.sample || ''; });
   const shapeName = overlayEl.querySelector('[data-shape-name]');
-  if (shapeName) { const l = snap.layers[ui.shapeChannel]; shapeName.textContent = l?.hasUserSample ? l.sample : 'no sample loaded'; }
+  if (shapeName) { const l = snap.layers[ui.shapeChannel]; shapeName.textContent = l?.hasUserSample ? ((l.zones?.length || 0) > 1 ? `${l.zones.length} velocity layers` : l.sample) : 'no sample loaded'; }
+  const zl = overlayEl.querySelector('#spzonelist');
+  if (zl) {
+    const zones = snap.layers[ui.shapeChannel]?.zones || [];
+    zl.replaceChildren();
+    zones.forEach((name, z) => {
+      const row = el('div', 'spzone');
+      const lo = Math.round((z / zones.length) * 127) + (z ? 1 : 0), hi = Math.round(((z + 1) / zones.length) * 127);
+      row.append(el('span', 'spzrange', `${Math.max(1, lo)}–${hi}`), el('b', '', name));
+      const rm = el('button', 'spzrm', '✕'); rm.title = 'Remove this velocity layer'; rm.setAttribute('aria-label', `Remove velocity layer ${z + 1}`);
+      rm.onclick = () => { markInteraction(); bridge.removeVelocityLayer?.(ui.shapeChannel, z); };
+      row.append(rm); zl.append(row);
+    });
+  }
   const sf = overlayEl.querySelector('[data-settings-folder]');
   if (sf) sf.textContent = hasFolders() && snap.folder ? snap.folder.root : 'Not set';
   const pl = overlayEl.querySelector('#presetlist');
@@ -717,6 +788,7 @@ function render() {
     ${boxrowHTML(snap)}`;
   overlayEl.innerHTML = `${shapePopupHTML(snap)}${settingsPopupHTML()}${presetsPopupHTML()}`;
   fillText(snap);
+  updateLicenseGate(snap);
   bind();
   updateBrowser(snap);
   scopeW = scopeH = 0;
@@ -991,10 +1063,12 @@ function bind() {
       document.body.classList.remove('dragging-sample');
       const files = [...(e.dataTransfer?.files || [])];
       if (files.length) { await importAndAssign(files[0], i); return; }
+      const folder = e.dataTransfer.getData('text/x-ds-folder');
+      if (folder && bridge.useFolderAsLayers) { ui.selectedLayer = i; bridge.useFolderAsLayers(folder, i); render(); return; }
       const path = e.dataTransfer.getData('text/x-ds-path');
       const sampleId = e.dataTransfer.getData('text/x-ds-sample');
       const row = [...flistEl.querySelectorAll('.frow')].find((r) => (path && r.dataset.path === path) || (sampleId && r.dataset.sample === sampleId));
-      if (row) await loadRowToLayer(row, i);
+      if (row) await loadRowToLayer(row, i, e.shiftKey);
       render();
     };
   });
@@ -1024,6 +1098,11 @@ function bind() {
     markInteraction();
     if (hasFolders()) bridge.pickSampleFolder();
     else pickFile({ multiple: true, onpick: importSampleFiles });
+  };
+  const deact = overlayEl.querySelector('[data-action="deactivate-license"]');
+  if (deact) deact.onclick = () => {
+    if (deact.dataset.armed) { bridge.deactivateLicense?.(); ui.settingsOpen = false; render(); return; }
+    deact.dataset.armed = '1'; deact.textContent = 'CLICK AGAIN TO CONFIRM';
   };
   const audioBtn = overlayEl.querySelector('[data-action="audio-settings"]');
   if (audioBtn) audioBtn.onclick = () => bridge.openSettings?.();

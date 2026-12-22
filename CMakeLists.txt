@@ -11,7 +11,7 @@ endif()
 if(POLICY CMP0205)
     cmake_policy(SET CMP0205 NEW)
 endif()
-project(DRUMSHIFT VERSION 0.2.3 LANGUAGES C CXX)
+project(DRUMSHIFT VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -54,11 +54,14 @@ add_subdirectory(${JUCE_DIR} ${CMAKE_BINARY_DIR}/juce EXCLUDE_FROM_ALL)
 
 juce_add_plugin(DrumshiftPlugin
     PRODUCT_NAME "DRUMSHIFT"
-    COMPANY_NAME "AMANORSAC Software"
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icon.png"
+    COMPANY_NAME "Amanorsac Studio"
     BUNDLE_ID com.amanorsac.drumshift
     PLUGIN_MANUFACTURER_CODE Amnr
     PLUGIN_CODE Dsft
     FORMATS ${DRUMSHIFT_FORMATS}
+    HARDENED_RUNTIME_ENABLED TRUE
+    HARDENED_RUNTIME_OPTIONS "com.apple.security.device.audio-input"
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "DRUMSHIFT listens to your audio input to detect drum hits."
     IS_SYNTH FALSE
@@ -93,10 +96,29 @@ target_compile_definitions(DrumshiftPlugin PRIVATE
     JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP=1
 )
 
+# Licensing: on for every release build. -DDRUMSHIFT_LICENSING=OFF makes an
+# unlocked developer build that never contacts the licence server.
+option(DRUMSHIFT_LICENSING "Require an Amanorsac licence key" ON)
+if(WIN32)
+    # The licence code includes <windows.h> (DPAPI); keep its min/max macros
+    # away from JUCE and std::numeric_limits.
+    target_compile_definitions(DrumshiftPlugin PRIVATE NOMINMAX)
+endif()
+if(DRUMSHIFT_LICENSING)
+    target_compile_definitions(DrumshiftPlugin PRIVATE DRUMSHIFT_LICENSING=1)
+else()
+    target_compile_definitions(DrumshiftPlugin PRIVATE DRUMSHIFT_LICENSING=0)
+endif()
+if(APPLE)
+    # LicenseCrypto.h: SecKey signature verification, hardware UUID.
+    target_link_libraries(DrumshiftPlugin PRIVATE "-framework Security" "-framework IOKit")
+endif()
+
 target_link_libraries(DrumshiftPlugin PRIVATE
     DrumshiftWebUI
     juce::juce_audio_utils
     juce::juce_gui_extra
+    juce::juce_cryptography   # SHA-256 for verifying signed licence proofs
     PUBLIC
     juce::juce_recommended_config_flags
     juce::juce_recommended_warning_flags

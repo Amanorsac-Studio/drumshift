@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- macOS installer layout for DRUMSHIFT. Written against
+     06_AMANORSAC_INSTALLER_AND_PACKAGING_STANDARD: one component package per
+     format, each a separately selectable choice (P12) whose description shows
+     its full destination path (P11). @VERSION@ is filled in by the build. -->
+<installer-gui-script minSpecVersion="2">
+    <title>DRUMSHIFT @VERSION@</title>
+    <organization>com.amanorsac</organization>
+    <domains enable_localSystem="true" enable_anywhere="false" enable_currentUserHome="false"/>
+    <options customize="always" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+    <volume-check><allowed-os-versions><os-version min="11.0"/></allowed-os-versions></volume-check>
+
+    <background file="background.png" mime-type="image/png" alignment="left" scaling="proportional"/>
+    <background-darkAqua file="background.png" mime-type="image/png" alignment="left" scaling="proportional"/>
+    <welcome file="welcome.html" mime-type="text/html"/>
+    <readme file="README.txt" mime-type="text/plain"/>
+    <license file="LICENCE.txt" mime-type="text/plain"/>
+    <conclusion file="conclusion.html" mime-type="text/html"/>
+
+    <choices-outline>
+        <line choice="vst3"/>
+        <line choice="au"/>
+        <line choice="standalone"/>
+    </choices-outline>
+
+    <choice id="vst3" title="VST3 plug-in"
+            description="Installs to /Library/Audio/Plug-Ins/VST3/DRUMSHIFT.vst3 — the folder VST3 hosts scan (Studio One, Cubase, Reaper, Ableton Live, FL Studio).">
+        <pkg-ref id="com.amanorsac.drumshift.vst3"/>
+    </choice>
+    <choice id="au" title="Audio Unit"
+            description="Installs to /Library/Audio/Plug-Ins/Components/DRUMSHIFT.component — for Logic Pro and GarageBand.">
+        <pkg-ref id="com.amanorsac.drumshift.au"/>
+    </choice>
+    <choice id="standalone" title="Standalone application"
+            description="Installs to /Applications/DRUMSHIFT.app — runs on its own with your audio interface, no DAW needed.">
+        <pkg-ref id="com.amanorsac.drumshift.app"/>
+    </choice>
+
+    <pkg-ref id="com.amanorsac.drumshift.vst3" version="@VERSION@">DRUMSHIFT-vst3.pkg</pkg-ref>
+    <pkg-ref id="com.amanorsac.drumshift.au" version="@VERSION@">DRUMSHIFT-au.pkg</pkg-ref>
+    <pkg-ref id="com.amanorsac.drumshift.app" version="@VERSION@">DRUMSHIFT-app.pkg</pkg-ref>
+</installer-gui-script>

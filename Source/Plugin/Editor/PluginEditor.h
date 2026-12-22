@@ -30,6 +30,7 @@ private:
     static juce::File defaultSampleFolder();
     juce::File currentOrDefaultFolder();
     void handleUseFile (const juce::var& payload);
+    void handleUseFolder (const juce::var& payload);
     void handleAuditionPath (const juce::var& payload);
     bool loadFileMono (const juce::File&, std::vector<float>& out) const;
     void listDirectory (const juce::File& dir);
@@ -39,6 +40,9 @@ private:
     void handleLoadPreset (const juce::var& payload);
     void handleDeletePreset (const juce::var& payload);
     void sendPresetList();
+    void handleActivate (const juce::var& payload);
+    void handleDeactivate();
+    juce::var licenseFrame() const;
 
     DrumshiftProcessor& proc;
     std::unique_ptr<juce::WebBrowserComponent> web;

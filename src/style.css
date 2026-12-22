@@ -247,3 +247,35 @@ body.dragging-sample .box{border-color:rgba(63,224,207,.4)}
 @media(max-width:900px){body{overflow:auto}.unit{height:auto;min-height:100%}.body{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto auto auto}.browser{grid-column:1;grid-row:4;height:320px}.toprow{grid-template-columns:60px minmax(0,1fr) 60px 120px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 @media(prefers-reduced-transparency:reduce){.browser,.shapepop,.toast,.shapeveil{backdrop-filter:none;-webkit-backdrop-filter:none}.shapepop,.toast{background:#101826}}
+
+/* Velocity layers */
+.box .velbadge{position:absolute;bottom:3px;left:3px;padding:0 3px;height:11px;border-radius:3px;background:color-mix(in srgb,var(--c,var(--accent)) 22%,transparent);color:var(--ink);font:700 7px/11px inherit;font-family:inherit;letter-spacing:.06em}
+.shapepop .spzones{margin:0 12px 8px;border:1px solid var(--hair);border-radius:8px;background:rgba(0,0,0,.22)}
+.shapepop .spzhead{padding:6px 9px;font:700 8.5px/1 inherit;font-family:inherit;letter-spacing:.12em;color:var(--muted);border-bottom:1px solid var(--hair)}
+.shapepop #spzonelist{max-height:104px;overflow:auto}
+.shapepop .spzone{display:flex;align-items:center;gap:8px;padding:4px 9px;font-size:10.5px;color:var(--ink)}
+.shapepop .spzone+.spzone{border-top:1px solid rgba(255,255,255,.04)}
+.shapepop .spzone .spzrange{width:52px;color:var(--muted);font-variant-numeric:tabular-nums;font-size:9.5px}
+.shapepop .spzone b{flex:1;min-width:0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.shapepop .spzone .spzrm{border:0;background:none;color:var(--muted);cursor:pointer;font-size:10px;padding:2px 4px;border-radius:4px}
+.shapepop .spzone .spzrm:hover{color:var(--ink);background:rgba(255,255,255,.08)}
+
+/* Licence gate and settings row */
+.licensegate{position:absolute;inset:0;z-index:400;display:flex;align-items:center;justify-content:center;background:rgba(3,6,12,.82);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+.licensegate[hidden]{display:none}
+.licensecard{width:380px;padding:26px 26px 22px;border-radius:14px;border:1px solid var(--hair-hi);background:linear-gradient(180deg,rgba(255,255,255,.07),rgba(255,255,255,.025));box-shadow:0 24px 70px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.12);display:flex;flex-direction:column;gap:10px;text-align:center}
+.licensecard h2{margin:8px 0 0;font:700 17px/1.2 inherit;font-family:inherit;color:var(--ink)}
+.licensecard p{margin:0;color:var(--text);font-size:11.5px;line-height:1.55}
+.licensecard p u{color:var(--accent-hi);text-decoration:none}
+.licensecard input{height:38px;margin-top:6px;border-radius:8px;border:1px solid var(--hair-hi);background:rgba(0,0,0,.4);color:var(--ink);font:600 14px/1 ui-monospace,"Cascadia Mono",Consolas,monospace;letter-spacing:.08em;text-align:center;outline:none;user-select:text;-webkit-user-select:text}
+.licensecard input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--glow)}
+.licensecard button{height:36px;border-radius:8px;border:1px solid var(--accent);background:linear-gradient(180deg,var(--accent),#2c7fe0);color:#fff;font:700 10.5px/1 inherit;font-family:inherit;letter-spacing:.14em;cursor:pointer}
+.licensecard button:disabled{opacity:.55;cursor:default}
+.licensemsg{min-height:30px;font-size:10.5px;line-height:1.5;color:var(--muted)}
+.licensemsg.bad{color:#ff8f8f}.licensemsg.good{color:#7fe0a8}
+.licensecard small{color:var(--dim);font-size:9.5px;line-height:1.5}
+.licenserow{display:flex;align-items:center;gap:10px}
+.licenserow span{flex:1;font:600 11px/1 ui-monospace,"Cascadia Mono",Consolas,monospace;color:var(--text);letter-spacing:.06em}
+.licenserow button{height:26px;padding:0 10px;border-radius:7px;border:1px solid var(--hair);background:var(--glass);color:var(--text);font:700 8.5px/1 inherit;font-family:inherit;letter-spacing:.1em;cursor:pointer}
+.licenserow button:hover{color:var(--ink);border-color:var(--hair-hi)}
+@media(prefers-reduced-transparency:reduce){.licensegate{backdrop-filter:none;-webkit-backdrop-filter:none;background:#070b12}}

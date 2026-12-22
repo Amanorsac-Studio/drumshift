@@ -329,10 +329,129 @@ void DrumshiftEditor::handleUseFile (const var& payload)
     const int layer = jlimit (0, drumshift::VoiceEngine::kLayers - 1, (int) payload.getProperty ("layer", 0));
     if (! file.existsAsFile()) { toast ("File not found"); return; }
 
-    if (proc.loadSlotFromFile (layer, file))
+    // "add" stacks the file as another velocity layer on the channel instead
+    // of replacing what is there.
+    if ((bool) payload.getProperty ("add", false) && proc.getSlotZonePaths (layer).size() > 0)
+    {
+        if (proc.getSlotZonePaths (layer).size() >= drumshift::VoiceEngine::kMaxZones)
+            toast ("Channel " + String (layer + 1) + " already has "
+                   + String (drumshift::VoiceEngine::kMaxZones) + " velocity layers");
+        else if (proc.addSlotFile (layer, file))
+            toast ("Channel " + String (layer + 1) + ": " + String (proc.getSlotZonePaths (layer).size())
+                   + " velocity layers");
+        else
+            toast ("Could not add " + file.getFileName() + " (unsupported, silent, or longer than 30 s)");
+    }
+    else if (proc.loadSlotFromFile (layer, file))
         toast (file.getFileNameWithoutExtension() + " on channel " + String (layer + 1));
     else
         toast ("Could not load " + file.getFileName() + " (unsupported, silent, or longer than 30 s)");
+    pushState();
+}
+
+// --- Licensing (License Integration Standard). The page shows the activation
+// screen whenever license.licensed is false; it never decides that itself.
+var DrumshiftEditor::licenseFrame() const
+{
+    auto* o = new DynamicObject();
+   #if DRUMSHIFT_LICENSING
+    auto& client = proc.getLicenseClient();
+    const auto key = client.getLicenseKey();
+    o->setProperty ("enabled", true);
+    o->setProperty ("licensed", client.isLicensed());
+    // Enough of the key to recognise it; never the whole thing on screen.
+    o->setProperty ("key", key.length() >= 9 ? key.substring (0, 4) + "-····-····-" + key.getLastCharacters (4) : String());
+    o->setProperty ("expiring", client.isOfflineProofExpiring());
+    o->setProperty ("days", client.daysOfOfflineAccessRemaining());
+   #else
+    o->setProperty ("enabled", false);
+    o->setProperty ("licensed", true);
+   #endif
+    return var (o);
+}
+
+void DrumshiftEditor::handleActivate ([[maybe_unused]] const var& payload)
+{
+   #if DRUMSHIFT_LICENSING
+    // Keys are XXXX-XXXX-XXXX-XXXX; accept only what a key can contain.
+    const auto key = payload.getProperty ("key", "").toString().trim().toUpperCase()
+                         .retainCharacters ("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-").substring (0, 32);
+    proc.getLicenseClient().activate (key, [safe = Component::SafePointer<DrumshiftEditor> (this)] (amanorsacstudio::LicenseResult r)
+    {
+        auto* self = safe.getComponent();
+        if (self == nullptr || self->web == nullptr) return;
+
+        String message = r.ok ? String ("Activated.") : r.message;
+        if (r.code == "no_such_license")
+            message = "That key was not found. Check it against your account at amanorsac.studio/my-apps.";
+        else if (r.code == "device_limit_reached")
+        {
+            StringArray names;
+            if (auto* devices = r.body.getProperty ("devices", var()).getArray())
+                for (const auto& d : *devices)
+                    names.add (d.getProperty ("device_name", "").toString().substring (0, 60));
+            names.removeEmptyStrings();
+            message = "This key is already active on " + String ((int) r.body.getProperty ("max_devices", 2))
+                    + " computers" + (names.isEmpty() ? String() : " (" + names.joinIntoString (", ") + ")")
+                    + ". Remove one in My Apps, or use Deactivate This Device on that computer.";
+        }
+        else if (! r.ok && message.isEmpty())
+            message = "Could not activate. Please try again shortly.";
+
+        auto* o = new DynamicObject();
+        o->setProperty ("ok", r.ok);
+        o->setProperty ("message", message);
+        self->web->emitEventIfBrowserIsVisible ("ds_licenseResult", var (o));
+        self->pushState();
+    });
+   #endif
+}
+
+void DrumshiftEditor::handleDeactivate()
+{
+   #if DRUMSHIFT_LICENSING
+    proc.getLicenseClient().deactivateThisDevice ([safe = Component::SafePointer<DrumshiftEditor> (this)] (amanorsacstudio::LicenseResult r)
+    {
+        auto* self = safe.getComponent();
+        if (self == nullptr) return;
+        // An unknown key frees nothing on the server; clear this device anyway.
+        if (! r.ok && r.code == "no_such_license")
+        {
+            self->proc.getLicenseClient().forgetLicenseOnThisDeviceOnly();
+            r.ok = true;
+        }
+        self->toast (r.ok ? String ("This device is deactivated.")
+                          : String ("Deactivation did not go through. Check your connection and try again."));
+        self->pushState();
+    });
+   #endif
+}
+
+// A whole folder dropped on a channel: its audio files become that channel's
+// velocity layers (first kMaxZones by name).
+void DrumshiftEditor::handleUseFolder (const var& payload)
+{
+    const File dir (payload.getProperty ("path", "").toString());
+    const int layer = jlimit (0, drumshift::VoiceEngine::kLayers - 1, (int) payload.getProperty ("layer", 0));
+    if (! dir.isDirectory()) { toast ("Folder not found"); return; }
+
+    StringArray names;
+    for (const auto& entry : RangedDirectoryIterator (dir, false, "*", File::findFiles))
+    {
+        const auto f = entry.getFile();
+        if (f.hasFileExtension ("wav;aif;aiff;flac;ogg;mp3")) names.add (f.getFullPathName());
+        if (names.size() >= 512) break;
+    }
+    names.sortNatural();
+    Array<File> files;
+    for (const auto& n : names)
+        if (files.size() < drumshift::VoiceEngine::kMaxZones) files.add (File (n));
+    if (files.isEmpty()) { toast ("No audio files in " + dir.getFileName()); return; }
+
+    const int loaded = proc.loadSlotFromFiles (layer, files);
+    if (loaded > 1)       toast ("Channel " + String (layer + 1) + ": " + String (loaded) + " velocity layers from " + dir.getFileName());
+    else if (loaded == 1) toast (proc.getSlotName (layer) + " on channel " + String (layer + 1));
+    else                  toast ("Could not load any file from " + dir.getFileName());
     pushState();
 }
 
@@ -372,9 +491,14 @@ var DrumshiftEditor::buildStateFrame (bool includeAll)
         auto* sv = new DynamicObject();
         sv->setProperty ("name", proc.getSlotName (l));
         sv->setProperty ("path", proc.getSlotPath (l));
+        // Velocity layers, soft to loud (one entry for a single sample).
+        Array<var> zones;
+        for (const auto& z : proc.getSlotZoneNames (l)) zones.add (var (z));
+        sv->setProperty ("zones", zones);
         slots.add (var (sv));
     }
     obj->setProperty ("slots", slots);
+    obj->setProperty ("license", licenseFrame());
 
     // New peak pairs since the last frame.
     const int64_t peakNow = proc.peakWriteIdx.load (std::memory_order_acquire);
@@ -420,6 +544,9 @@ DrumshiftEditor::DrumshiftEditor (DrumshiftProcessor& p)
     auto options = WebBrowserComponent::Options()
         .withBackend (WebBrowserComponent::Options::Backend::webview2)
         .withWinWebView2Options (WebBrowserComponent::Options::WinWebView2()
+            // Same colour as the page and the native splash below, so the
+            // window never flashes white while WebView2 starts.
+            .withBackgroundColour (Colour (0xff070a11))
             .withUserDataFolder (File::getSpecialLocation (File::tempDirectory)
                                      .getChildFile ("drumshift-webview")))
         .withNativeIntegrationEnabled()
@@ -449,6 +576,23 @@ DrumshiftEditor::DrumshiftEditor (DrumshiftProcessor& p)
         {
             proc.clearSlot ((int) payload.getProperty ("layer", -1));
             pushState();
+        })
+        .withEventListener ("ds_activate", [this] (const var& payload)
+        {
+            handleActivate (payload);
+        })
+        .withEventListener ("ds_deactivate", [this] (const var&)
+        {
+            handleDeactivate();
+        })
+        .withEventListener ("ds_removeZone", [this] (const var& payload)
+        {
+            proc.removeSlotZone ((int) payload.getProperty ("layer", -1), (int) payload.getProperty ("zone", -1));
+            pushState();
+        })
+        .withEventListener ("ds_useFolder", [this] (const var& payload)
+        {
+            handleUseFolder (payload);
         })
         .withEventListener ("ds_search", [this] (const var& payload)
         {
@@ -513,7 +657,13 @@ void DrumshiftEditor::timerCallback()
 
 void DrumshiftEditor::paint (Graphics& g)
 {
-    g.fillAll (Colour (0xff090a0b));
+    // Shown from the first frame until the web view has its first paint
+    // (WebView2 takes a moment to start inside a DAW). index.html draws the
+    // same wordmark in the same place, so the hand-over is not visible.
+    g.fillAll (Colour (0xff070a11));
+    g.setColour (Colour (0xfff2f5fb).withAlpha (0.42f));
+    g.setFont (FontOptions (22.0f, Font::bold).withKerningFactor (0.14f));
+    g.drawText ("DRUMSHIFT", getLocalBounds(), Justification::centred);
 }
 
 void DrumshiftEditor::resized()

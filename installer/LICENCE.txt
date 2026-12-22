@@ -1,0 +1,50 @@
+DRUMSHIFT — Licence, activation and privacy
+Amanorsac Studio
+
+THE AGREEMENT
+This software is licensed, not sold. Your use of it is governed by the
+Amanorsac Studio End User Licence Agreement, published in full at:
+
+    amanorsac.studio/legal
+
+Installing DRUMSHIFT means you accept those terms. Please read them there
+before continuing — they are the authoritative version, and this page is
+only a summary of the parts that affect what happens next.
+
+THIS PRODUCT NEEDS A LICENCE KEY
+DRUMSHIFT will ask for a licence key the first time you open it. Your key
+is in your account:
+
+    amanorsac.studio/my-apps
+
+One key activates two computers at once. You can move it yourself at any
+time using "Deactivate This Device" inside the plug-in — you do not need
+to contact support to change machines.
+
+Without a key the plug-in installs and opens, and your audio passes through
+unchanged, but it will not trigger samples.
+
+WHAT IT SENDS, AND WHEN
+To activate, DRUMSHIFT contacts amanorsac.studio with your licence key and
+a random identifier for this computer. That identifier is generated here
+and is not derived from your hardware. Once activated it keeps working
+offline, and re-checks roughly once an hour while open.
+
+Your audio and your samples stay on your computer. They are never sent
+anywhere.
+
+What we collect and why is set out at:
+
+    amanorsac.studio/privacy
+
+ADMINISTRATOR RIGHTS
+Windows will ask for permission once during installation. This is needed
+only to write the plug-in into the shared folders your DAW scans:
+
+    C:\Program Files\Common Files\VST3\
+
+Nothing else on your system is modified, and DRUMSHIFT does not run with
+administrator rights afterwards.
+
+SUPPORT
+hello@amanorsac.studio

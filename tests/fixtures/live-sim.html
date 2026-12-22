@@ -18,6 +18,7 @@
     fire('ds_dirList', { root, rootName: 'Samples', path: abs, name: rel.split('/').pop() || 'Samples', rel, parent: rel ? (rel.includes('/') ? `${root}\\${rel.split('/').slice(0, -1).join('\\')}` : root) : null,
       folders: t.folders.map((f) => ({ name: f, path: `${abs}\\${f}` })), files: t.files.map((n) => entry(rel, n)), truncated: false }); };
   const relOf = (abs) => abs === root ? '' : abs.slice(root.length + 1).replace(/\\/g, '/');
+  const license = { enabled: /license=locked/.test(location.search), licensed: false, key: '', expiring: false, days: 0 };
   let stream = 0, hitCount = 0, running = true; window.__sim = { log: [], params, slots, set running(v) { running = v; } };
   window.__JUCE__ = { backend: {
     addEventListener: (n, f) => { (L[n] = L[n] || []).push(f); },
@@ -25,7 +26,14 @@
       if (n === 'ds_ready') { setTimeout(() => { list(''); fire('ds_presetList', [{ name: 'Rock Kit', path: 'p1' }]); }, 30); }
       if (n === 'ds_setParam') params[p.id] = p.value;
       if (n === 'ds_openDir') list(relOf(p.path));
-      if (n === 'ds_useFile') { slots[p.layer] = { name: p.path.split('\\').pop().replace(/\.wav$/, ''), path: p.path }; fire('ds_toast', `${slots[p.layer].name} on channel ${p.layer + 1}`); }
+      if (n === 'ds_useFile') { const nm = p.path.split('\\').pop().replace(/\.wav$/, ''); const cur = slots[p.layer];
+        if (p.add && cur.name) { const z = (cur.zones && cur.zones.length ? cur.zones : [cur.name]).concat(nm).slice(0, 8); slots[p.layer] = { name: nm, path: p.path, zones: z }; }
+        else slots[p.layer] = { name: nm, path: p.path, zones: [] };
+        fire('ds_toast', `${nm} on channel ${p.layer + 1}`); }
+      if (n === 'ds_useFolder') { const t = tree[relOf(p.path)]; if (t && t.files.length) { const z = t.files.slice(0, 8); slots[p.layer] = { name: z[z.length - 1], path: p.path, zones: z }; } }
+      if (n === 'ds_removeZone') { const c = slots[p.layer]; const z = (c.zones || []).filter((_, i) => i !== p.zone); slots[p.layer] = z.length ? { name: z[z.length - 1], path: c.path, zones: z.length > 1 ? z : [] } : { name: '', path: '' }; }
+      if (n === 'ds_activate') setTimeout(() => { const ok = p.key === 'TEST-AAAA-BBBB-CCCC'; if (ok) { license.licensed = true; license.key = 'TEST-····-····-CCCC'; } fire('ds_licenseResult', { ok, message: ok ? '' : 'That key was not recognised. Check it and try again.' }); }, 200);
+      if (n === 'ds_deactivate') { license.licensed = false; license.key = ''; }
       if (n === 'ds_clearSample') slots[p.layer] = { name: '', path: '' };
       if (n === 'ds_search') { const w = p.query.toLowerCase().split(/\s+/).filter(Boolean); const files = [];
         for (const [rel, t] of Object.entries(tree)) for (const f of t.files) if (w.every((x) => `${rel}/${f}`.toLowerCase().includes(x))) files.push(entry(rel, f));
@@ -41,7 +49,7 @@
       const thr = Math.pow(10, params['detect.thresholdDb'] / 20);
       if (beat < B / sr && amp >= thr) { hits.push({ pos: stream, vel: Math.min(1, amp / 0.7), conf: 0.9, ghost: amp < 0.2 }); hitCount++; }
       peaks.push(-a * (0.8 + Math.random() * 0.2), a, a * 0.5); stream += B; }
-    fire('ds_state', { params: { ...params }, sampleRate: sr, streamSamples: stream, hitCount, outPeak: 0.3, peaks, hits, slots: slots.map((s) => ({ ...s })) });
+    fire('ds_state', { params: { ...params }, sampleRate: sr, streamSamples: stream, hitCount, outPeak: 0.3, peaks, hits, slots: slots.map((s) => ({ ...s })), license: { ...license } });
   }, 50);
 })();
 </script><script type="module" src="/src/app.js"></script></body></html>

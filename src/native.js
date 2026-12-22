@@ -40,6 +40,8 @@ export function createLiveBridge(onChange, onToast) {
     searchQuery: '',
     lastHitAt: 0, lastHitVelocity: 0,
     layerSamples: Array.from({ length: LAYER_COUNT }, () => null),
+    // Licence status comes from the plugin; the page only displays it.
+    license: { enabled: false, licensed: true, key: '', expiring: false, days: 0 },
     dir: null,                          // {root, rootName, path, name, parent, truncated, folders:[{path,name}], files:[{path,name}]}
     presets: [],                        // [{name, path}] under Documents/Amanorsac Studio/DRUMSHIFT/Presets
     nextSampleId: 1,
@@ -54,7 +56,7 @@ export function createLiveBridge(onChange, onToast) {
   // controls show does. This is what keeps the editor responsive (and drags
   // and scrolling intact) while the transport runs.
   let lastSignature = '';
-  const signature = () => JSON.stringify([state.params, state.layerSamples.map((s) => (s ? s.name : '')), state.started]);
+  const signature = () => JSON.stringify([state.params, state.layerSamples.map((s) => (s ? s.name + '|' + s.zones.length : '')), state.started, state.license.licensed, state.license.key, state.license.expiring]);
 
   backend.addEventListener('ds_state', (msg) => {
     try {
@@ -64,10 +66,16 @@ export function createLiveBridge(onChange, onToast) {
       if (typeof m.streamSamples === 'number') state.streamSamples = m.streamSamples;
       if (typeof m.hitCount === 'number') state.hitCount = m.hitCount;
       if (typeof m.outPeak === 'number') state.outLevel = Math.max(m.outPeak, (state.outLevel || 0) * 0.8);
+      if (m.license && typeof m.license === 'object') {
+        state.license = {
+          enabled: !!m.license.enabled, licensed: !!m.license.licensed,
+          key: String(m.license.key || '').slice(0, 40), expiring: !!m.license.expiring, days: Number(m.license.days) || 0
+        };
+      }
       if (Array.isArray(m.slots)) {
         state.layerSamples = Array.from({ length: LAYER_COUNT }, (_, i) => {
           const s = m.slots[i];
-          return s && s.name ? { name: String(s.name), path: String(s.path || ''), missing: !s.path && / \(missing\)$/.test(s.name) } : null;
+          return s && s.name ? { name: String(s.name), path: String(s.path || ''), zones: Array.isArray(s.zones) ? s.zones.slice(0, 8).map(String) : [], missing: !s.path && / \(missing\)$/.test(s.name) } : null;
         });
       }
       if (Array.isArray(m.peaks) && m.peaks.length) {
@@ -114,6 +122,10 @@ export function createLiveBridge(onChange, onToast) {
     state.revision++;
     onChange?.();
   });
+  backend.addEventListener('ds_licenseResult', (msg) => {
+    const m = typeof msg === 'string' ? JSON.parse(msg) : msg;
+    window.dispatchEvent(new CustomEvent('ds-license-result', { detail: { ok: !!m?.ok, message: String(m?.message || '') } }));
+  });
   backend.addEventListener('ds_toast', (msg) => {
     const text = typeof msg === 'string' ? msg : String(msg ?? '');
     if (text) onToast?.(text);
@@ -142,6 +154,7 @@ export function createLiveBridge(onChange, onToast) {
     name: l.name,
     sample: state.layerSamples[i]?.name || '',
     samplePath: state.layerSamples[i]?.path || '',
+    zones: state.layerSamples[i]?.zones || [],
     enabled: param(`layer${i + 1}.enabled`, 1) > 0.5,
     solo: param(`layer${i + 1}.solo`, 0) > 0.5,
     mute: param(`layer${i + 1}.mute`, 0) > 0.5,
@@ -227,6 +240,7 @@ export function createLiveBridge(onChange, onToast) {
         layers: this.layers.map((l) => ({ ...l })),
         userLibrary: state.userLibrary.map(({ samples, ...meta }) => meta),
         folder: state.dir,
+        license: { ...state.license },
         presets: state.presets,
         warnings: [],
         outLevel: state.outLevel || 0,
@@ -405,8 +419,26 @@ export function createLiveBridge(onChange, onToast) {
       emit('ds_openSettings', {});
       return { status: 'ok' };
     },
-    useFolderFile(path, layer) {
-      emit('ds_useFile', { path, layer: Math.max(0, Math.min(LAYER_COUNT - 1, layer)) });
+    // add: stack the file as another velocity layer instead of replacing.
+    useFolderFile(path, layer, add = false) {
+      emit('ds_useFile', { path, layer: Math.max(0, Math.min(LAYER_COUNT - 1, layer)), add: !!add });
+      return { status: 'ok' };
+    },
+    // A folder of samples becomes the channel's velocity layers.
+    useFolderAsLayers(path, layer) {
+      emit('ds_useFolder', { path, layer: Math.max(0, Math.min(LAYER_COUNT - 1, layer)) });
+      return { status: 'ok' };
+    },
+    activateLicense(key) {
+      emit('ds_activate', { key: String(key || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 32) });
+      return { status: 'ok' };
+    },
+    deactivateLicense() {
+      emit('ds_deactivate', {});
+      return { status: 'ok' };
+    },
+    removeVelocityLayer(layer, zone) {
+      emit('ds_removeZone', { layer, zone });
       return { status: 'ok' };
     },
     auditionPath(path) {

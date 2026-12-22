@@ -1,6 +1,6 @@
 {
   "name": "drumshift-ui",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "main": "desktop/main.cjs",
@@ -23,7 +23,7 @@
     ]
   },
   "description": "DRUMSHIFT drum replacement editor",
-  "author": "AMANORSAC Software",
+  "author": "Amanorsac Studio",
   "build": {
     "appId": "com.amanorsac.drumshift",
     "productName": "DRUMSHIFT",

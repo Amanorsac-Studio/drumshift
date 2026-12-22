@@ -57,7 +57,7 @@ class DrumshiftStandaloneApp final : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "DRUMSHIFT"; }
-    const String getApplicationVersion() override { return "0.2.3"; }
+    const String getApplicationVersion() override { return JucePlugin_VersionString; }
     bool moreThanOneInstanceAllowed() override    { return true; }
 
     void initialise (const String&) override

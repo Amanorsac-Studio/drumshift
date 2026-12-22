@@ -1,7 +1,8 @@
 # DRUMSHIFT security release gate (AMS-SEC-001 v1.0)
 
-DRUMSHIFT is an offline audio plug-in and desktop app. It has no accounts, no
-database, no network calls, no analytics and no payments. The rules below are
+DRUMSHIFT is an audio plug-in and desktop app. It has no accounts, no database,
+no analytics and no payments. Its only network calls are licence activation,
+deactivation and an hourly licence check to https://amanorsac.studio. The rules below are
 checked before every build that leaves this machine.
 
 ## Gate
@@ -14,8 +15,10 @@ checked before every build that leaves this machine.
 - [x] **SEC-5 Tracking.** None. No analytics, cookies, telemetry or web fonts.
 - [ ] **SEC-6 Legal.** Terms, Privacy Policy and EULA must be published and linked before the first sale.
 - [x] **SEC-7 Secrets.** None in the repository or the bundle. Electron: `contextIsolation` on, `nodeIntegration` off, file reads limited to audio extensions up to 64 MB.
-- [ ] **Licensing.** Not implemented (local testing only, by decision). When added: verify with a public key only; no signing key in the client.
-- [ ] **Signed installers.** The Windows installer and VST3 are unsigned. Sign before public release.
+- [x] **Licensing.** Implemented to the Amanorsac License Integration Standard v1.1 (`Source/License/`). The binary holds the studio **public** key only; proofs are ECDSA P-256 signatures verified locally; the key and proof are stored encrypted and bound to the machine and user (DPAPI on Windows; AES-256 under a key derived from the hardware UUID and login name on macOS) under `Amanorsac Studio/DRUMSHIFT`. Licence keys typed in the UI are trimmed, upper-cased and limited to `A-Z 0-9 -`, 32 characters. Server messages are shown with `textContent`. CI fails the build if the studio key is missing or duplicated, or if the server is not `https://amanorsac.studio`. Local builds made with `build-native.cmd` are unlocked (`DRUMSHIFT_LICENSING=OFF`) and must never be distributed.
+- [ ] **Licensing acceptance tests A1-A10.** Not run: they need a DRUMSHIFT entry in the studio catalogue and a real key.
+- [x] **Signed installer, macOS.** Developer ID Application + Installer, hardened runtime, notarised and stapled in CI. A tag build fails rather than publish unsigned.
+- [ ] **Signed installer, Windows.** Not Authenticode-signed: the studio has no Windows code-signing certificate yet.
 - [ ] **Dependency audit.** Run `npm audit --omit=dev` before release; no high or critical.
 
 ## Check before shipping

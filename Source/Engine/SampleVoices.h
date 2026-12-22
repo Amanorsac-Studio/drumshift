@@ -1,6 +1,8 @@
 // DRUMSHIFT replacement voice engine. Eight sample slots and a preallocated
-// voice pool. A slot plays only the sample the user put in it: an empty slot
+// voice pool. A slot plays only the samples the user put in it: an empty slot
 // is silent, so what you hear is exactly what the boxes in the editor show.
+// A slot holds one sample, or up to kMaxZones velocity layers ordered soft to
+// loud; the hit's velocity picks which one plays (see zoneForVelocity()).
 // Triggering and mixing are RT-safe. Each voice starts on the exact sample of
 // its hit inside the block and carries its own pitch-shift playback rate,
 // phase, and a three-stage attack/sustain/release amplitude envelope shaped
@@ -72,6 +74,7 @@ class VoiceEngine {
 public:
     static constexpr int kLayers = 8;
     static constexpr int kMaxVoices = 64;
+    static constexpr int kMaxZones = 8;      // velocity layers per slot
     static constexpr float kFullSustainMs = 1500.0f;
 
     struct LayerParams {
@@ -100,8 +103,23 @@ public:
     // before calling these methods, so vectors are never mutated concurrently.
     void setUserSample (int idx, std::vector<float> sample)
     {
-        if (idx < 0 || idx >= kLayers || sample.empty()) return;
-        userBuffers[(size_t) idx] = std::move (sample);
+        if (sample.empty()) return;
+        std::vector<std::vector<float>> one;
+        one.push_back (std::move (sample));
+        setUserZones (idx, std::move (one));
+    }
+
+    // Velocity layers for one slot, ordered soft to loud. Empty or too-short
+    // buffers are dropped; more than kMaxZones keeps the first kMaxZones.
+    void setUserZones (int idx, std::vector<std::vector<float>> zones)
+    {
+        if (idx < 0 || idx >= kLayers) return;
+        std::vector<std::vector<float>> kept;
+        for (auto& z : zones)
+            if (z.size() >= 2 && (int) kept.size() < kMaxZones)
+                kept.push_back (std::move (z));
+        if (kept.empty()) return;
+        userZones[(size_t) idx] = std::move (kept);
         hasUserSample[(size_t) idx] = true;
         reset();
     }
@@ -110,8 +128,22 @@ public:
     {
         if (idx < 0 || idx >= kLayers) return;
         hasUserSample[(size_t) idx] = false;
-        userBuffers[(size_t) idx].clear();
+        userZones[(size_t) idx].clear();
         reset();
+    }
+
+    int zoneCount (int idx) const noexcept
+    {
+        return hasSample (idx) ? (int) userZones[(size_t) idx].size() : 0;
+    }
+
+    // Which of n velocity layers a hit of this (shaped) velocity plays: the
+    // 0..1 range is split into n equal bands, softest first.
+    static int zoneForVelocity (float velocity01, int n) noexcept
+    {
+        if (n <= 1) return 0;
+        const float v = std::clamp (velocity01, 0.0f, 1.0f);
+        return std::min (n - 1, (int) (v * (float) n));
     }
 
     bool hasSample (int idx) const noexcept
@@ -136,7 +168,10 @@ public:
             if (! hasUserSample[(size_t) l]) continue;
             if (! lp.enabled || lp.mute) continue;
             if (anySolo && ! lp.solo) continue;
-            const auto& buf = userBuffers[(size_t) l];
+            const auto& zones = userZones[(size_t) l];
+            if (zones.empty()) continue;
+            const float shaped = layerVelocityShape (velocity01, lp.dynamicsAmount, lp.velocityCurve);
+            const auto& buf = zones[(size_t) zoneForVelocity (shaped, (int) zones.size())];
             if (buf.size() < 2) continue;
 
             Voice* v = findFreeVoice();
@@ -145,7 +180,6 @@ public:
             v->pos = 0.0;
             v->delay = std::max (0, offsetInBlock);
             v->rate = std::pow (2.0, (double) lp.tuneSemitones / 12.0);
-            const float shaped = layerVelocityShape (velocity01, lp.dynamicsAmount, lp.velocityCurve);
             v->gain = shaped * lp.gainLin * masterAmp;
             v->phaseInvert = lp.phaseInvert;
             v->ageSamples = 0.0;
@@ -222,7 +256,7 @@ private:
     }
 
     double sampleRateHz = 48000.0;
-    std::array<std::vector<float>, kLayers> userBuffers;
+    std::array<std::vector<std::vector<float>>, kLayers> userZones;
     std::array<bool, kLayers> hasUserSample {};
     std::array<LayerParams, kLayers> layers;
     std::array<Voice, kMaxVoices> voices;

@@ -148,6 +148,15 @@ bool DrumshiftProcessor::isBusesLayoutSupported (const BusesLayout& layouts) con
     return in == AudioChannelSet::mono() || in == AudioChannelSet::stereo();
 }
 
+bool DrumshiftProcessor::isLicensed() const noexcept
+{
+   #if DRUMSHIFT_LICENSING
+    return license->isLicensed();
+   #else
+    return true;
+   #endif
+}
+
 int DrumshiftProcessor::midiNoteForProfile() const noexcept
 {
     switch ((int) apvts.getRawParameterValue ("detect.profile")->load())
@@ -172,6 +181,13 @@ void DrumshiftProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& m
 
     if (apvts.getRawParameterValue ("global.bypass")->load() > 0.5f)
         return;
+
+    // Unlicensed: the input passes through untouched and nothing triggers.
+    if (! licenseAllowsProcessing())
+    {
+        samplesProcessed.fetch_add (numSamples, std::memory_order_release);
+        return;
+    }
 
     // Settings snapshot (atomic parameter reads; no locks).
     drumshift::DetectorSettings ds;
@@ -342,12 +358,12 @@ void DrumshiftProcessor::setStateInformation (const void* data, int sizeInBytes)
         }
 }
 
-bool DrumshiftProcessor::installUserSample (int layer, std::vector<float> samples)
+bool DrumshiftProcessor::installUserZones (int layer, std::vector<std::vector<float>> zones)
 {
-    if (layer < 0 || layer >= drumshift::VoiceEngine::kLayers || samples.empty())
+    if (layer < 0 || layer >= drumshift::VoiceEngine::kLayers || zones.empty())
         return false;
 
-    // Swap the buffer only while the audio callback is provably outside
+    // Swap the buffers only while the audio callback is provably outside
     // processBlock. A stopped transport or an unprepared plugin drains
     // immediately; a running one drains within a block.
     suspendProcessing (true);
@@ -355,7 +371,7 @@ bool DrumshiftProcessor::installUserSample (int layer, std::vector<float> sample
         Thread::sleep (1);
     const bool drained = processingDepth.load (std::memory_order_acquire) == 0;
     if (drained)
-        voices.setUserSample (layer, std::move (samples));
+        voices.setUserZones (layer, std::move (zones));
     suspendProcessing (false);
     return drained;
 }
@@ -413,25 +429,116 @@ bool DrumshiftProcessor::decodeFileMono (const File& file, double targetRate, st
 
 bool DrumshiftProcessor::loadSlotFromFile (int layer, const File& file)
 {
-    if (layer < 0 || layer >= drumshift::VoiceEngine::kLayers || ! file.existsAsFile()) return false;
-    std::vector<float> samples;
-    if (! decodeFileMono (file, currentSampleRate.load (std::memory_order_relaxed), samples)) return false;
-    if (! installUserSample (layer, std::move (samples))) return false;
+    return loadSlotFromFiles (layer, Array<File> { file }) == 1;
+}
 
+int DrumshiftProcessor::loadSlotFromFiles (int layer, const Array<File>& files)
+{
+    if (layer < 0 || layer >= drumshift::VoiceEngine::kLayers) return 0;
+
+    struct Decoded { File file; std::vector<float> samples; float peakDb = -120.0f; };
+    std::vector<Decoded> decoded;
+    const double rate = currentSampleRate.load (std::memory_order_relaxed);
+    for (const auto& f : files)
+    {
+        if ((int) decoded.size() >= drumshift::VoiceEngine::kMaxZones) break;
+        if (! f.existsAsFile()) continue;
+        bool duplicate = false;
+        for (const auto& d : decoded) duplicate = duplicate || d.file == f;
+        if (duplicate) continue;
+        Decoded d { f, {}, -120.0f };
+        if (! decodeFileMono (f, rate, d.samples)) continue;
+        float peak = 0.0f;
+        for (float v : d.samples) peak = jmax (peak, std::abs (v));
+        d.peakDb = Decibels::gainToDecibels (peak, -120.0f);
+        decoded.push_back (std::move (d));
+    }
+    if (decoded.empty()) return 0;
+
+    // Soft to loud. Real multi-velocity sets get quieter as the hit gets
+    // softer, so measured level orders them. A set that was normalised (all
+    // peaks within 1 dB) carries no level information, so its file names
+    // decide (v1, v2, v3 ...).
+    float lo = decoded.front().peakDb, hi = lo;
+    for (const auto& d : decoded) { lo = jmin (lo, d.peakDb); hi = jmax (hi, d.peakDb); }
+    const bool byLevel = hi - lo > 1.0f;
+    std::stable_sort (decoded.begin(), decoded.end(), [byLevel] (const Decoded& a, const Decoded& b)
+    {
+        if (byLevel) return a.peakDb < b.peakDb;
+        return a.file.getFileName().compareNatural (b.file.getFileName()) < 0;
+    });
+
+    std::vector<std::vector<float>> zones;
+    StringArray names, paths;
+    for (auto& d : decoded)
+    {
+        zones.push_back (std::move (d.samples));
+        names.add (d.file.getFileNameWithoutExtension());
+        paths.add (d.file.getFullPathName());
+    }
+    if (! installUserZones (layer, std::move (zones))) return 0;
+
+    const String key = "slot" + String (layer + 1);
+    const String display = names.size() == 1 ? names[0] : names[names.size() - 1];
     const ScopedLock sl (slotLock);
-    slots[(size_t) layer] = { file.getFileNameWithoutExtension(), file.getFullPathName() };
-    apvts.state.setProperty ("slot" + String (layer + 1) + "Path", file.getFullPathName(), nullptr);
-    apvts.state.setProperty ("slot" + String (layer + 1) + "Name", file.getFileNameWithoutExtension(), nullptr);
-    return true;
+    slots[(size_t) layer] = { display, paths[paths.size() - 1], names, paths };
+    apvts.state.setProperty (key + "Path", paths[paths.size() - 1], nullptr);
+    apvts.state.setProperty (key + "Name", display, nullptr);
+    if (paths.size() > 1) apvts.state.setProperty (key + "Zones", paths.joinIntoString ("\n"), nullptr);
+    else                  apvts.state.removeProperty (key + "Zones", nullptr);
+    return paths.size();
+}
+
+bool DrumshiftProcessor::addSlotFile (int layer, const File& file)
+{
+    auto paths = getSlotZonePaths (layer);
+    if (paths.isEmpty()) return loadSlotFromFile (layer, file);
+    if (paths.contains (file.getFullPathName())) return true;
+    if (paths.size() >= drumshift::VoiceEngine::kMaxZones) return false;
+    Array<File> files;
+    for (const auto& p : paths) files.add (File (p));
+    files.add (file);
+    return loadSlotFromFiles (layer, files) == files.size();
+}
+
+bool DrumshiftProcessor::removeSlotZone (int layer, int zone)
+{
+    auto paths = getSlotZonePaths (layer);
+    if (zone < 0 || zone >= paths.size()) return false;
+    paths.remove (zone);
+    if (paths.isEmpty()) { clearSlot (layer); return true; }
+    Array<File> files;
+    for (const auto& p : paths) files.add (File (p));
+    return loadSlotFromFiles (layer, files) == files.size();
+}
+
+StringArray DrumshiftProcessor::getSlotZoneNames (int layer) const
+{
+    if (layer < 0 || layer >= drumshift::VoiceEngine::kLayers) return {};
+    const ScopedLock sl (slotLock);
+    return slots[(size_t) layer].zoneNames;
+}
+
+StringArray DrumshiftProcessor::getSlotZonePaths (int layer) const
+{
+    if (layer < 0 || layer >= drumshift::VoiceEngine::kLayers) return {};
+    const ScopedLock sl (slotLock);
+    return slots[(size_t) layer].zonePaths;
 }
 
 bool DrumshiftProcessor::loadSlotFromMemory (int layer, const String& name, std::vector<float> samples)
 {
-    if (! installUserSample (layer, std::move (samples))) return false;
+    if (samples.empty()) return false;
+    std::vector<std::vector<float>> one;
+    one.push_back (std::move (samples));
+    if (! installUserZones (layer, std::move (one))) return false;
+    const String key = "slot" + String (layer + 1);
+    const String display = name.isNotEmpty() ? name : String ("Sample");
     const ScopedLock sl (slotLock);
-    slots[(size_t) layer] = { name.isNotEmpty() ? name : String ("Sample"), {} };
-    apvts.state.removeProperty ("slot" + String (layer + 1) + "Path", nullptr);
-    apvts.state.removeProperty ("slot" + String (layer + 1) + "Name", nullptr);
+    slots[(size_t) layer] = { display, {}, StringArray { display }, {} };
+    apvts.state.removeProperty (key + "Path", nullptr);
+    apvts.state.removeProperty (key + "Name", nullptr);
+    apvts.state.removeProperty (key + "Zones", nullptr);
     return true;
 }
 
@@ -450,6 +557,7 @@ void DrumshiftProcessor::clearSlot (int layer)
     slots[(size_t) layer] = {};
     apvts.state.removeProperty ("slot" + String (layer + 1) + "Path", nullptr);
     apvts.state.removeProperty ("slot" + String (layer + 1) + "Name", nullptr);
+    apvts.state.removeProperty ("slot" + String (layer + 1) + "Zones", nullptr);
 }
 
 String DrumshiftProcessor::getSlotName (int layer) const
@@ -475,22 +583,38 @@ void DrumshiftProcessor::restoreSlotsFromState()
     const double rate = currentSampleRate.load (std::memory_order_relaxed);
     for (int l = 0; l < drumshift::VoiceEngine::kLayers; ++l)
     {
-        const String path = apvts.state.getProperty ("slot" + String (l + 1) + "Path", "").toString();
-        const String current = getSlotPath (l);
-        if (path.isEmpty())
+        const String key = "slot" + String (l + 1);
+        const String path = apvts.state.getProperty (key + "Path", "").toString();
+        const String name = apvts.state.getProperty (key + "Name", "").toString();
+        // Copy before loading: loading rewrites these properties.
+        StringArray wanted;
+        wanted.addLines (apvts.state.getProperty (key + "Zones", "").toString());
+        wanted.removeEmptyStrings();
+        if (wanted.isEmpty() && path.isNotEmpty()) wanted.add (path);
+
+        if (wanted.isEmpty())
         {
-            if (current.isNotEmpty()) clearSlot (l);
+            if (getSlotPath (l).isNotEmpty()) clearSlot (l);
             continue;
         }
-        const File file (path);
-        if (! loadSlotFromFile (l, file))
+        Array<File> files;
+        for (const auto& p : wanted)
+            if ((int) files.size() < drumshift::VoiceEngine::kMaxZones) files.add (File (p));
+
+        if (loadSlotFromFiles (l, files) == 0)
         {
-            // Missing or unreadable file: keep the name so the editor can say
-            // which sample is offline instead of silently showing an empty box.
+            // Missing or unreadable files: keep the name so the editor can say
+            // which sample is offline instead of silently showing an empty box,
+            // and keep the session's paths so a later reopen can find them.
             if (voices.hasSample (l)) clearSlot (l);
-            const ScopedLock sl (slotLock);
-            slots[(size_t) l] = { apvts.state.getProperty ("slot" + String (l + 1) + "Name", file.getFileNameWithoutExtension()).toString()
-                                      + " (missing)", {} };
+            const String shown = name.isNotEmpty() ? name : File (path).getFileNameWithoutExtension();
+            {
+                const ScopedLock sl (slotLock);
+                slots[(size_t) l] = { shown + " (missing)", {}, {}, {} };
+            }
+            apvts.state.setProperty (key + "Path", path, nullptr);
+            apvts.state.setProperty (key + "Name", shown, nullptr);
+            if (wanted.size() > 1) apvts.state.setProperty (key + "Zones", wanted.joinIntoString ("\n"), nullptr);
         }
     }
     slotsPreparedRate = rate;
