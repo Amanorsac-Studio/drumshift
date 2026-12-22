@@ -101,8 +101,9 @@ jobs:
             if ($hits -ne 1) { Write-Output "::error::Expected the studio signing key exactly once in $b, found $hits (A11)."; exit 1 }
             if (-not $hasUrl) { Write-Output "::error::amanorsac.studio is not the licence server in $b (A12)."; exit 1 }
           }
-          $src = Get-Content Source\License\LicenseClient.h -Raw
-          if ($src -match "127\.0\.0\.1|localhost") { Write-Output "::error::Local address in the licence client (A12)."; exit 1 }
+          # No local fallback address compiled into the licence client (comments aside).
+          $code = (Get-Content Source\License\LicenseClient.h) | Where-Object { $_ -notmatch '^\s*(//|\*|/\*)' }
+          if ($code -match "127\.0\.0\.1|localhost") { Write-Output "::error::Local address in the licence client (A12)."; exit 1 }
 
       - name: Build the installer
         shell: pwsh
