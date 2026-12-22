@@ -1,8 +1,10 @@
-// DRUMSHIFT replacement voice engine — C++ port of src/engine/sampler.js.
-// Four layers (Body / Crack / Room / Sub), four deterministic synthesized
-// round-robin variants each, preallocated voice pool. Factory voices are
-// generated at prepare() time (off the audio thread); triggering and mixing
-// are RT-safe.
+// DRUMSHIFT replacement voice engine. Eight sample slots and a preallocated
+// voice pool. A slot plays only the sample the user put in it: an empty slot
+// is silent, so what you hear is exactly what the boxes in the editor show.
+// Triggering and mixing are RT-safe. Each voice starts on the exact sample of
+// its hit inside the block and carries its own pitch-shift playback rate,
+// phase, and a three-stage attack/sustain/release amplitude envelope shaped
+// over the sample's own playback timeline (see envelopeGain()).
 
 #pragma once
 #include <array>
@@ -30,68 +32,6 @@ private:
     uint32_t s;
 };
 
-enum class LayerRole { Body = 0, Crack, Room, Sub };
-
-inline const char* roleName (LayerRole r) noexcept
-{
-    switch (r) {
-        case LayerRole::Body:  return "body";
-        case LayerRole::Crack: return "crack";
-        case LayerRole::Room:  return "room";
-        default:               return "sub";
-    }
-}
-
-// Same synthesis formulas as synthVoice() in the JS sampler.
-inline std::vector<float> synthVoice (LayerRole role, int variant, double sampleRate)
-{
-    const char* name = roleName (role);
-    uint32_t seed = 0xd5u + (uint32_t) variant * 977u
-                  + (uint32_t) std::strlen (name) * 131u;
-    Rng rng (seed);
-
-    double dur = 0.25;
-    switch (role) {
-        case LayerRole::Body:  dur = 0.28; break;
-        case LayerRole::Crack: dur = 0.12; break;
-        case LayerRole::Room:  dur = 0.50; break;
-        case LayerRole::Sub:   dur = 0.35; break;
-    }
-    const int n = (int) (sampleRate * dur);
-    std::vector<float> out ((size_t) n);
-    const double detune = 1.0 + ((double) variant - 1.5) * 0.015;
-    const double twoPi = 6.283185307179586;
-
-    for (int i = 0; i < n; ++i)
-    {
-        const double t = i / sampleRate;
-        double v = 0.0;
-        switch (role)
-        {
-            case LayerRole::Body: {
-                const double f = 190.0 * detune * (1.0 + 0.6 * std::exp (-t * 60.0));
-                v = std::sin (twoPi * f * t) * std::exp (-t * 18.0)
-                  + (rng.next() * 2.0 - 1.0) * std::exp (-t * 45.0) * 0.5;
-                break;
-            }
-            case LayerRole::Crack:
-                v = (rng.next() * 2.0 - 1.0) * std::exp (-t * 60.0);
-                break;
-            case LayerRole::Room:
-                v = (rng.next() * 2.0 - 1.0) * std::exp (-t * 7.0) * 0.6;
-                break;
-            case LayerRole::Sub: {
-                const double f = 55.0 * detune * (1.0 + 0.4 * std::exp (-t * 30.0));
-                v = std::sin (twoPi * f * t) * std::exp (-t * 9.0);
-                break;
-            }
-        }
-        const double atk = std::min (1.0, i / (sampleRate * 0.001));
-        out[(size_t) i] = (float) (v * atk * 0.9);
-    }
-    return out;
-}
-
 // Dynamics mapping — spec 7.3 (port of mapDynamics, normalized domain).
 inline float mapDynamics01 (float v01, float amount, float pivot01 = 100.0f / 127.0f) noexcept
 {
@@ -99,26 +39,59 @@ inline float mapDynamics01 (float v01, float amount, float pivot01 = 100.0f / 12
     return std::clamp (out, 1.0f / 127.0f, 1.0f);
 }
 
+// Per-layer dynamics + velocity-curve shaping, applied on top of the global
+// (detector-stage) dynamics mapping. dynAmt 0..1 compresses toward the 0.5
+// pivot (0 = flatten every hit, 1 = full contour); velCurve -1..1 bows the
+// response concave/convex (matches the mockup's y = x^k, k = 2^(velCurve*2)).
+inline float layerVelocityShape (float v01, float dynAmt, float velCurve) noexcept
+{
+    const float pivot = 0.5f;
+    float afterDyn = pivot + (v01 - pivot) * std::clamp (dynAmt, 0.0f, 1.0f);
+    afterDyn = std::clamp (afterDyn, 0.0001f, 1.0f);
+    const float k = std::pow (2.0f, std::clamp (velCurve, -1.0f, 1.0f) * 2.0f);
+    return std::pow (afterDyn, k);
+}
+
+// Three-stage amplitude envelope over the voice's own age in samples.
+// attackSamples == 0 is a hard vertical onset (matches the UI's "Attack at
+// 0ms is a hard vertical edge"); release decays exponentially so the tail
+// is inaudible well before it reaches machine-precision zero.
+inline float envelopeGain (double ageSamples, double attackSamples, double sustainSamples,
+                            double totalSamples) noexcept
+{
+    if (ageSamples < attackSamples)
+        return attackSamples > 0.0 ? (float) (ageSamples / attackSamples) : 1.0f;
+    if (ageSamples < attackSamples + sustainSamples)
+        return 1.0f;
+    const double releaseSamples = std::max (1.0, totalSamples - attackSamples - sustainSamples);
+    const double relPos = (ageSamples - attackSamples - sustainSamples) / releaseSamples;
+    return (float) std::exp (-relPos * 5.2);
+}
+
 class VoiceEngine {
 public:
-    static constexpr int kLayers = 4;
-    static constexpr int kVariants = 4;
+    static constexpr int kLayers = 8;
     static constexpr int kMaxVoices = 64;
+    static constexpr float kFullSustainMs = 1500.0f;
 
     struct LayerParams {
         bool  enabled = true;
         bool  mute = false;
         bool  solo = false;
         float gainLin = 1.0f;
+        float tuneSemitones = 0.0f;
+        bool  phaseInvert = false;
+        float attackMs = 0.0f;
+        float sustainMs = kFullSustainMs;
+        float releaseMs = 450.0f;
+        float dynamicsAmount = 1.0f;
+        float velocityCurve = 0.0f;
     };
 
     void prepare (double sampleRate)
     {
-        for (int l = 0; l < kLayers; ++l)
-            for (int v = 0; v < kVariants; ++v)
-                buffers[l][v] = synthVoice ((LayerRole) l, v, sampleRate);
+        sampleRateHz = sampleRate;
         for (auto& vc : voices) vc.active = false;
-        for (auto& rr : rrIndex) rr = 0;
     }
 
     void setLayer (int idx, const LayerParams& p) noexcept { layers[(size_t) idx] = p; }
@@ -141,44 +114,85 @@ public:
         reset();
     }
 
-    // Trigger all enabled layers for one hit. RT-safe.
-    void trigger (float velocity01, int, float masterAmp = 0.5f) noexcept
+    bool hasSample (int idx) const noexcept
     {
-        const bool anySolo = layers[0].solo || layers[1].solo || layers[2].solo || layers[3].solo;
+        return idx >= 0 && idx < kLayers && hasUserSample[(size_t) idx];
+    }
+
+    // Trigger every loaded, enabled layer for one hit. offsetInBlock is the
+    // sample position of the hit inside the block about to be rendered, so
+    // the replacement lands on the hit and not at the block boundary. RT-safe.
+    // Returns the number of voices started.
+    int trigger (float velocity01, int offsetInBlock, float masterAmp = 1.0f) noexcept
+    {
+        bool anySolo = false;
+        for (int l = 0; l < kLayers; ++l)
+            anySolo = anySolo || (layers[(size_t) l].solo && hasUserSample[(size_t) l]);
+
+        int started = 0;
         for (int l = 0; l < kLayers; ++l)
         {
             const auto& lp = layers[(size_t) l];
+            if (! hasUserSample[(size_t) l]) continue;
             if (! lp.enabled || lp.mute) continue;
             if (anySolo && ! lp.solo) continue;
-
-            // Round robin: cycle 0..3 (deterministic, never repeats).
-            rrIndex[(size_t) l] = (rrIndex[(size_t) l] + 1) % kVariants;
-            const auto& buf = hasUserSample[(size_t) l]
-                ? userBuffers[(size_t) l]
-                : buffers[l][rrIndex[(size_t) l]];
-            if (buf.empty()) continue;
+            const auto& buf = userBuffers[(size_t) l];
+            if (buf.size() < 2) continue;
 
             Voice* v = findFreeVoice();
-            if (v == nullptr) continue;
             v->data = buf.data();
             v->length = (int) buf.size();
-            v->pos = 0;
-            v->gain = velocity01 * lp.gainLin * masterAmp;
+            v->pos = 0.0;
+            v->delay = std::max (0, offsetInBlock);
+            v->rate = std::pow (2.0, (double) lp.tuneSemitones / 12.0);
+            const float shaped = layerVelocityShape (velocity01, lp.dynamicsAmount, lp.velocityCurve);
+            v->gain = shaped * lp.gainLin * masterAmp;
+            v->phaseInvert = lp.phaseInvert;
+            v->ageSamples = 0.0;
+            v->attackSamples = ((double) lp.attackMs / 1000.0) * sampleRateHz;
+            // Sustain at its maximum means "play the whole sample": no release
+            // stage is imposed, the sample's own tail is the envelope.
+            v->sustainSamples = lp.sustainMs >= kFullSustainMs - 0.5f
+                ? 1.0e12 : ((double) lp.sustainMs / 1000.0) * sampleRateHz;
+            const double releaseSamples = ((double) lp.releaseMs / 1000.0) * sampleRateHz;
+            v->totalSamples = v->attackSamples + v->sustainSamples + releaseSamples;
             v->active = true;
+            ++started;
         }
+        return started;
     }
 
-    // Mix active voices into the replacement bus (mono). RT-safe.
+    // Mix active voices into the replacement bus (mono). RT-safe. Reads at a
+    // fractional, per-voice playback rate (linear interpolation) so per-layer
+    // tune works, and applies the attack/sustain/release envelope and phase
+    // per sample.
     void render (float* dest, int numSamples) noexcept
     {
         for (auto& v : voices)
         {
             if (! v.active) continue;
-            const int n = std::min (numSamples, v.length - v.pos);
-            for (int i = 0; i < n; ++i)
-                dest[i] += v.data[v.pos + i] * v.gain;
-            v.pos += n;
-            if (v.pos >= v.length) v.active = false;
+            int i = 0;
+            if (v.delay > 0)
+            {
+                const int skip = std::min (v.delay, numSamples);
+                v.delay -= skip;
+                i = skip;
+            }
+            for (; i < numSamples; ++i)
+            {
+                if (v.pos >= (double) (v.length - 1)) { v.active = false; break; }
+                const int i0 = (int) v.pos;
+                const int i1 = std::min (v.length - 1, i0 + 1);
+                const double frac = v.pos - (double) i0;
+                float s = (float) (v.data[i0] * (1.0 - frac) + v.data[i1] * frac);
+                const float env = envelopeGain (v.ageSamples, v.attackSamples, v.sustainSamples, v.totalSamples);
+                s *= v.gain * env * (v.phaseInvert ? -1.0f : 1.0f);
+                dest[i] += s;
+                v.pos += v.rate;
+                v.ageSamples += 1.0;
+                // The release tail is inaudible long before the sample ends.
+                if (v.ageSamples > v.totalSamples * 2.5) { v.active = false; break; }
+            }
         }
     }
 
@@ -187,26 +201,30 @@ public:
 private:
     struct Voice {
         const float* data = nullptr;
-        int length = 0, pos = 0;
+        int length = 0;
+        double pos = 0.0;
+        int delay = 0;
+        double rate = 1.0;
         float gain = 0.0f;
+        bool phaseInvert = false;
         bool active = false;
+        double ageSamples = 0.0;
+        double attackSamples = 0.0, sustainSamples = 0.0, totalSamples = 0.0;
     };
 
     Voice* findFreeVoice() noexcept
     {
         for (auto& v : voices) if (! v.active) return &v;
-        // Steal the quietest-tail (most progressed) voice with a hard cut;
-        // the 1 ms voice attack ramp masks the click acceptably for V0.
+        // Steal the voice furthest into its release tail (quietest).
         Voice* best = &voices[0];
-        for (auto& v : voices) if (v.pos > best->pos) best = &v;
+        for (auto& v : voices) if (v.ageSamples > best->ageSamples) best = &v;
         return best;
     }
 
-    std::array<std::array<std::vector<float>, kVariants>, kLayers> buffers;
+    double sampleRateHz = 48000.0;
     std::array<std::vector<float>, kLayers> userBuffers;
-    std::array<bool, kLayers> hasUserSample { false, false, false, false };
+    std::array<bool, kLayers> hasUserSample {};
     std::array<LayerParams, kLayers> layers;
-    std::array<int, kLayers> rrIndex { 0, 0, 0, 0 };
     std::array<Voice, kMaxVoices> voices;
 };
 

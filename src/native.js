@@ -11,6 +11,7 @@
 import { DEFAULT_LAYERS } from './engine/sampler.js';
 import { SHAPE_DEFAULTS } from './engine/shape.js';
 import { cleanupEvents, buildMidiFile, defaultExportName } from './engine/midi.js';
+import { LAYER_COUNT } from './engine/params.js';
 
 const PROFILES = ['Kick', 'Snare', 'Tom', 'Floor Tom', 'Percussion', 'Custom'];
 const MODES = ['Studio', 'Live'];
@@ -24,6 +25,7 @@ export function createLiveBridge(onChange, onToast) {
   const backend = window.__JUCE__.backend;
   const WINDOW_SEC = 8;                 // rolling scope window
   const BUCKET = 256;                   // samples per peak bucket (matches C++)
+  const STRIDE = 3;                     // min, max, rms per bucket (matches C++)
 
   const state = {
     params: {},                         // plain values keyed by stable ID
@@ -32,15 +34,27 @@ export function createLiveBridge(onChange, onToast) {
     started: false,
     hits: [],                           // {samplePosition, velocity, ghost, confidence}
     hitCount: 0,
-    peaks: [],                          // interleaved min/max, one pair per BUCKET
+    peaks: [],                          // interleaved min/max/rms, one triple per BUCKET
     userLibrary: [],
-    layerSamples: [null, null, null, null],
-    folder: null,                       // {root, rootName, truncated, files:[{path,name,folder}]}
+    search: null,                       // {query, files, truncated} from the last ds_search
+    searchQuery: '',
+    lastHitAt: 0, lastHitVelocity: 0,
+    layerSamples: Array.from({ length: LAYER_COUNT }, () => null),
+    dir: null,                          // {root, rootName, path, name, parent, truncated, folders:[{path,name}], files:[{path,name}]}
+    presets: [],                        // [{name, path}] under Documents/Amanorsac Studio/DRUMSHIFT/Presets
     nextSampleId: 1,
     revision: 0
   };
 
   const emit = (name, payload) => backend.emitEvent(name, payload ?? {});
+
+  // What the page has to re-render for. Scope audio and hit markers are
+  // painted by the canvas loop straight from this state, so a frame that only
+  // carries new audio never rebuilds the DOM; only a real change to what the
+  // controls show does. This is what keeps the editor responsive (and drags
+  // and scrolling intact) while the transport runs.
+  let lastSignature = '';
+  const signature = () => JSON.stringify([state.params, state.layerSamples.map((s) => (s ? s.name : '')), state.started]);
 
   backend.addEventListener('ds_state', (msg) => {
     try {
@@ -49,16 +63,18 @@ export function createLiveBridge(onChange, onToast) {
       if (m.params) state.params = m.params;
       if (typeof m.streamSamples === 'number') state.streamSamples = m.streamSamples;
       if (typeof m.hitCount === 'number') state.hitCount = m.hitCount;
+      if (typeof m.outPeak === 'number') state.outLevel = Math.max(m.outPeak, (state.outLevel || 0) * 0.8);
+      if (Array.isArray(m.slots)) {
+        state.layerSamples = Array.from({ length: LAYER_COUNT }, (_, i) => {
+          const s = m.slots[i];
+          return s && s.name ? { name: String(s.name), path: String(s.path || ''), missing: !s.path && / \(missing\)$/.test(s.name) } : null;
+        });
+      }
       if (Array.isArray(m.peaks) && m.peaks.length) {
         state.started = true;
-        let frameMax = 0;
-        for (const v of m.peaks) frameMax = Math.max(frameMax, Math.abs(v));
-        state.outLevel = Math.max(frameMax, (state.outLevel || 0) * 0.75);
-        state.peaks.push(...m.peaks);
-        const maxPairs = Math.ceil(state.sampleRate * WINDOW_SEC / BUCKET);
-        if (state.peaks.length > maxPairs * 2) {
-          state.peaks.splice(0, state.peaks.length - maxPairs * 2);
-        }
+        for (let i = 0; i < m.peaks.length; i++) state.peaks.push(m.peaks[i]);
+        const maxBuckets = Math.ceil(state.sampleRate * WINDOW_SEC / BUCKET);
+        if (state.peaks.length > maxBuckets * STRIDE) state.peaks.splice(0, state.peaks.length - maxBuckets * STRIDE);
       }
       if (Array.isArray(m.hits) && m.hits.length) {
         state.started = true;
@@ -67,42 +83,46 @@ export function createLiveBridge(onChange, onToast) {
             samplePosition: h.pos, velocity: Math.round(h.vel * 127) || 1,
             ghost: !!h.ghost, confidence: h.conf ?? 0.8
           });
+          state.lastHitAt = Date.now();
+          state.lastHitVelocity = h.vel;
         }
-        const cutoff = state.streamSamples - state.sampleRate * 60 * 10;
-        if (state.hits.length > 5000) state.hits = state.hits.filter((h) => h.samplePosition > cutoff);
+        const cutoff = state.streamSamples - state.sampleRate * 60;
+        if (state.hits.length > 2000) state.hits = state.hits.filter((h) => h.samplePosition > cutoff);
       }
       state.revision++;
-      onChange?.();
+      const sig = signature();
+      if (sig !== lastSignature) { lastSignature = sig; onChange?.(); }
     } catch { /* malformed frame — skip */ }
   });
-  backend.addEventListener('ds_sampleLoaded', (msg) => {
+  backend.addEventListener('ds_dirList', (msg) => {
     const m = typeof msg === 'string' ? JSON.parse(msg) : msg;
-    if (!m?.id) return;
-    const entry = {
-      id: m.id, name: m.name || 'User Sample', samples: null,
-      sampleRate: m.sampleRate || state.sampleRate,
-      durationSec: m.durationSec || 0, frequency: null
+    if (!m?.root) return;
+    state.dir = {
+      root: m.root, rootName: m.rootName || m.root,
+      path: m.path || m.root, name: m.name || m.rootName || m.root,
+      rel: m.rel || '', parent: m.parent || null, truncated: !!m.truncated,
+      folders: Array.isArray(m.folders) ? m.folders : [],
+      files: Array.isArray(m.files) ? m.files : []
     };
-    state.userLibrary.push(entry);
-    // A layer index in range means the native side already installed it there;
-    // out-of-range means library-only (assign later with USE).
-    if (m.layer >= 0 && m.layer <= 3) state.layerSamples[m.layer] = entry;
     state.revision++;
     onChange?.();
   });
-  backend.addEventListener('ds_folderList', (msg) => {
+  backend.addEventListener('ds_searchResults', (msg) => {
     const m = typeof msg === 'string' ? JSON.parse(msg) : msg;
-    if (!m?.root) return;
-    state.folder = {
-      root: m.root, rootName: m.rootName || m.root,
-      truncated: !!m.truncated, files: Array.isArray(m.files) ? m.files : []
-    };
+    if (!m || m.query !== state.searchQuery) return;   // stale answer to an older query
+    state.search = { query: m.query, files: Array.isArray(m.files) ? m.files : [], truncated: !!m.truncated };
     state.revision++;
     onChange?.();
   });
   backend.addEventListener('ds_toast', (msg) => {
     const text = typeof msg === 'string' ? msg : String(msg ?? '');
     if (text) onToast?.(text);
+  });
+  backend.addEventListener('ds_presetList', (msg) => {
+    const m = typeof msg === 'string' ? JSON.parse(msg) : msg;
+    state.presets = Array.isArray(m) ? m : [];
+    state.revision++;
+    onChange?.();
   });
   emit('ds_ready');
 
@@ -120,17 +140,29 @@ export function createLiveBridge(onChange, onToast) {
   const layersFromParams = () => DEFAULT_LAYERS.map((l, i) => ({
     ...l,
     name: l.name,
-    sample: state.layerSamples[i]?.name || l.sample,
+    sample: state.layerSamples[i]?.name || '',
+    samplePath: state.layerSamples[i]?.path || '',
     enabled: param(`layer${i + 1}.enabled`, 1) > 0.5,
     solo: param(`layer${i + 1}.solo`, 0) > 0.5,
     mute: param(`layer${i + 1}.mute`, 0) > 0.5,
     gain: param(`layer${i + 1}.gain`, 0),
-    hasUserSample: !!state.layerSamples[i],
-    buffer: state.layerSamples[i]?.samples || null
+    tune: param(`layer${i + 1}.tune`, 0),
+    phase: param(`layer${i + 1}.phase`, 0) > 0.5,
+    attack: param(`layer${i + 1}.attack`, 0),
+    sustain: param(`layer${i + 1}.sustain`, 250),
+    release: param(`layer${i + 1}.release`, 450),
+    dynamics: param(`layer${i + 1}.dynamics`, 1),
+    velocity: param(`layer${i + 1}.velocity`, 0),
+    hasUserSample: !!state.layerSamples[i] && !state.layerSamples[i].missing,
+    sampleMissing: !!state.layerSamples[i]?.missing,
+    buffer: null
   }));
 
+  // Positions are relative to the right-aligned rolling window, the same
+  // frame getWaveformTiles() draws in, so a marker always sits on its hit
+  // (including while the window is still filling).
   const visibleEvents = () => {
-    const start = windowStart();
+    const start = state.streamSamples - windowSamples();
     return state.hits
       .filter((h) => h.samplePosition >= start)
       .map((h, i) => ({
@@ -187,14 +219,15 @@ export function createLiveBridge(onChange, onToast) {
           offsetSamples: 0, polarity: params['align.polarity'], score: 0
         },
         shape: JSON.parse(JSON.stringify(SHAPE_DEFAULTS)),
-        focus: {
-          enabled: param('detect.focusEnabled', 0) > 0.5,
-          hz: Math.round(param('detect.focusHz', 62)),
-          width: Math.round(param('detect.focusWidth', 24))
-        },
+        range: { lo: param('detect.lowCut', 20), hi: param('detect.highCut', 20000) },
+        search: state.search,
+        lastHitAt: state.lastHitAt,
+        lastHitVelocity: state.lastHitVelocity,
+        streamSamples: state.streamSamples,
         layers: this.layers.map((l) => ({ ...l })),
         userLibrary: state.userLibrary.map(({ samples, ...meta }) => meta),
-        folder: state.folder,
+        folder: state.dir,
+        presets: state.presets,
         warnings: [],
         outLevel: state.outLevel || 0,
         hitCountTotal: state.hitCount,
@@ -202,20 +235,37 @@ export function createLiveBridge(onChange, onToast) {
       });
     },
 
+    // One (min, max, rms) triple per pixel column over the rolling window.
+    // Buckets are aligned to absolute stream position, so a column always
+    // covers the same audio from frame to frame and the picture scrolls
+    // without shimmering.
+    // Lightweight per-frame view for the scope's paint loop (no DOM state).
+    getScopeState() {
+      return {
+        hasAudio: state.started, length: windowSamples(), events: visibleEvents(),
+        lastHitAt: state.lastHitAt, hitCount: state.hitCount, outLevel: state.outLevel || 0
+      };
+    },
+
     getWaveformTiles(columns) {
       if (!state.started) return null;
-      const pairs = state.peaks.length / 2;
-      if (pairs < 2) return null;
-      const tiles = new Float32Array(columns * 2);
-      const per = pairs / columns;
+      const buckets = Math.floor(state.peaks.length / STRIDE);
+      if (buckets < 2) return null;
+      const windowBuckets = Math.ceil(state.sampleRate * WINDOW_SEC / BUCKET);
+      const tiles = new Float32Array(columns * 3);
+      const per = windowBuckets / columns;
+      const offset = windowBuckets - buckets;       // window not full yet: right-align
       for (let c = 0; c < columns; c++) {
-        let mn = 0, mx = 0;
-        const a = Math.floor(c * per), b = Math.min(pairs, Math.max(a + 1, Math.floor((c + 1) * per)));
-        for (let i = a; i < b; i++) {
-          mn = Math.min(mn, state.peaks[i * 2]);
-          mx = Math.max(mx, state.peaks[i * 2 + 1]);
+        const a = Math.floor(c * per) - offset;
+        const b = Math.max(a + 1, Math.floor((c + 1) * per) - offset);
+        let mn = 0, mx = 0, sq = 0, n = 0;
+        for (let i = Math.max(0, a); i < Math.min(buckets, b); i++) {
+          const v0 = state.peaks[i * STRIDE], v1 = state.peaks[i * STRIDE + 1], r = state.peaks[i * STRIDE + 2];
+          if (v0 < mn) mn = v0;
+          if (v1 > mx) mx = v1;
+          sq += r * r; n++;
         }
-        tiles[c * 2] = mn; tiles[c * 2 + 1] = mx;
+        tiles[c * 3] = mn; tiles[c * 3 + 1] = mx; tiles[c * 3 + 2] = n ? Math.sqrt(sq / n) : 0;
       }
       return tiles;
     },
@@ -288,10 +338,19 @@ export function createLiveBridge(onChange, onToast) {
     resetToDetector: () => err('Detection is continuous in the plugin.'),
     undo: () => err('Use your DAW undo for parameter changes.'),
     redo: () => err('Use your DAW undo for parameter changes.'),
-    setFrequencyFocus(next = {}) {
-      if ('enabled' in next) setLocalAndSend('detect.focusEnabled', next.enabled ? 1 : 0);
-      if ('hz' in next) setLocalAndSend('detect.focusHz', Math.max(30, Math.min(240, next.hz)));
-      if ('width' in next) setLocalAndSend('detect.focusWidth', Math.max(12, Math.min(48, next.width)));
+    setDetectRange({ lo, hi } = {}) {
+      let l = lo != null ? Math.max(20, Math.min(20000, lo)) : param('detect.lowCut', 20);
+      let h = hi != null ? Math.max(20, Math.min(20000, hi)) : param('detect.highCut', 20000);
+      if (h < l * 1.26) { if (lo != null && hi == null) l = h / 1.26; else h = l * 1.26; }
+      setLocalAndSend('detect.lowCut', Math.max(20, l));
+      setLocalAndSend('detect.highCut', Math.min(20000, h));
+      return { status: 'ok' };
+    },
+    searchSamples(query) {
+      const q = String(query || '').slice(0, 80);
+      state.searchQuery = q;
+      if (!q.trim()) { state.search = null; state.revision++; onChange?.(); return { status: 'ok' }; }
+      emit('ds_search', { query: q });
       return { status: 'ok' };
     },
     setShape: () => err('SHAPE DSP arrives in the native engine next.'),
@@ -310,28 +369,36 @@ export function createLiveBridge(onChange, onToast) {
       onChange?.();
       return { status: 'ok', id };
     },
-    requestUserSamples(layer = 0) {
-      emit('ds_pickSamples', { layer: Math.max(0, Math.min(3, layer)) });
-      return { status: 'ok' };
-    },
+    // A file dropped from the OS arrives as decoded audio; hand it to the
+    // engine directly. The slot shows up in the next state frame.
     assignSampleToLayer(id, layer) {
       const sample = state.userLibrary.find((s) => s.id === id);
-      if (!sample || layer < 0 || layer > 3) return err('Sample or layer not found.');
-      state.layerSamples[layer] = sample;
-      if (sample.samples) {
-        emit('ds_loadSample', {
-          layer, name: sample.name, sampleRate: sample.sampleRate,
-          samples: Array.from(sample.samples)
-        });
-      } else {
-        emit('ds_assignSample', { id, layer });
-      }
-      state.revision++;
-      onChange?.();
+      if (!sample?.samples || layer < 0 || layer >= LAYER_COUNT) return err('Sample or layer not found.');
+      emit('ds_loadSample', {
+        layer, name: sample.name.replace(/\.[^.]+$/, ''), sampleRate: sample.sampleRate,
+        samples: Array.from(sample.samples)
+      });
       return { status: 'ok', name: sample.name, layer };
     },
     pickSampleFolder() {
       emit('ds_pickFolder', {});
+      return { status: 'ok' };
+    },
+    openFolderPath(path) {
+      emit('ds_openDir', { path });
+      return { status: 'ok' };
+    },
+    savePreset(name) {
+      if (!name || !name.trim()) return err('Name the preset first.');
+      emit('ds_savePreset', { name: name.trim() });
+      return { status: 'ok' };
+    },
+    loadPreset(path) {
+      emit('ds_loadPreset', { path });
+      return { status: 'ok' };
+    },
+    deletePreset(path) {
+      emit('ds_deletePreset', { path });
       return { status: 'ok' };
     },
     openSettings() {
@@ -339,7 +406,7 @@ export function createLiveBridge(onChange, onToast) {
       return { status: 'ok' };
     },
     useFolderFile(path, layer) {
-      emit('ds_useFile', { path, layer: Math.max(0, Math.min(3, layer)) });
+      emit('ds_useFile', { path, layer: Math.max(0, Math.min(LAYER_COUNT - 1, layer)) });
       return { status: 'ok' };
     },
     auditionPath(path) {
@@ -348,17 +415,15 @@ export function createLiveBridge(onChange, onToast) {
     },
     auditionById(id) {
       const sample = state.userLibrary.find((s) => s.id === id);
-      if (sample?.samples) return { status: 'local', sample };
-      emit('ds_audition', { id });
-      return { status: 'ok' };
+      return sample?.samples ? { status: 'local', sample } : err('Sample not found.');
     },
     auditionLayer(layer) {
       const entry = state.layerSamples[layer];
-      if (!entry) return err('No user sample on this layer.');
-      return this.auditionById(entry.id);
+      if (!entry?.path) return err('No file-backed sample on this channel.');
+      return this.auditionPath(entry.path);
     },
     clearLayerSample(layer) {
-      if (layer < 0 || layer > 3) return err('Layer not found.');
+      if (layer < 0 || layer >= LAYER_COUNT) return err('Layer not found.');
       state.layerSamples[layer] = null;
       emit('ds_clearSample', { layer });
       state.revision++;

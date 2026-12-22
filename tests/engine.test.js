@@ -322,15 +322,28 @@ test('wav decoder rejects malformed input recoverably', () => {
 // --- Parameters ------------------------------------------------------------
 
 test('parameter catalog: stable ids, clamping, text and normalization', () => {
-  assert.equal(PARAMETERS.length, 32, 'Appendix B parameter count');
+  assert.equal(PARAMETERS.length, 104, 'Appendix B parameter count');
   const ids = new Set(PARAMETERS.map((p) => p.id));
   assert.equal(ids.size, PARAMETERS.length, 'ids unique');
-  for (const id of ['global.bypass', 'detect.sensitivity', 'align.offset', 'layer4.mute']) {
+  for (const id of [
+    'global.bypass', 'detect.thresholdDb', 'detect.lowCut', 'detect.highCut', 'detect.sensitivity', 'detect.retrigger', 'align.offset', 'input.gain',
+    'layer4.mute', 'layer8.mute', 'layer8.tune', 'layer8.phase', 'layer8.attack',
+    'layer8.sustain', 'layer8.release', 'layer8.dynamics', 'layer8.velocity'
+  ]) {
     assert.ok(ids.has(id), `${id} present`);
   }
-  assert.equal(clampParam('detect.sensitivity', 2), 1);
+  assert.ok(!ids.has('layer1.pan'), 'pan removed from the layer parameter set');
+  // Threshold (the gate) and sensitivity (above-gate detail capture) are
+  // deliberately separate parameters with different defaults.
+  assert.equal(clampParam('detect.thresholdDb', 2), 0);
+  assert.equal(clampParam('detect.thresholdDb', -99), -60);
   assert.equal(clampParam('align.offset', -99), -10);
-  assert.equal(paramText('detect.sensitivity', 0.68), '68%');
+  assert.equal(paramText('detect.thresholdDb', -36), '-36.0 dB');
+  assert.equal(getParam('detect.thresholdDb').default, -36);
+  assert.equal(getParam('detect.sensitivity').default, 0.5);
+  assert.equal(getParam('detect.lowCut').default, 20);
+  assert.equal(getParam('detect.highCut').default, 20000);
+  assert.equal(paramText('layer1.sustain', 1500), 'Full');
   assert.equal(paramText('output.gain', 0), '+0.0 dB');
   // Round-trip normalize/denormalize.
   for (const p of PARAMETERS) {
@@ -346,11 +359,11 @@ test('parameter catalog: stable ids, clamping, text and normalization', () => {
 
 test('state round trip preserves parameters and events', () => {
   const s = createDefaultState();
-  s.parameters['detect.sensitivity'] = 0.5;
+  s.parameters['detect.thresholdDb'] = -20;
   s.events.push(createEvent({ samplePosition: 123, velocity: 88 }));
   const r = deserialize(serialize(s));
   assert.equal(r.ok, true);
-  assert.equal(r.state.parameters['detect.sensitivity'], 0.5);
+  assert.equal(r.state.parameters['detect.thresholdDb'], -20);
   assert.equal(r.state.events[0].samplePosition, 123);
   assert.equal(r.state.meta.schemaVersion, SCHEMA_VERSION);
 });
@@ -359,7 +372,10 @@ test('state migrates v0 mock format and rejects garbage recoverably', () => {
   const v0 = JSON.stringify({ sensitivity: 68, bleed: 72, ghost: 45, replace: 68, profile: 'SNARE', tab: 'DETECT' });
   const r = deserialize(v0);
   assert.equal(r.ok, true);
-  assert.ok(Math.abs(r.state.parameters['detect.sensitivity'] - 0.68) < 1e-9);
+  // v0's flat "sensitivity" field was always the decision-boundary gate —
+  // it migrates to detect.thresholdDb; "ghost" migrates to detect.sensitivity.
+  assert.ok(Math.abs(r.state.parameters['detect.thresholdDb'] - -40.8) < 1e-9);
+  assert.ok(Math.abs(r.state.parameters['detect.sensitivity'] - 0.45) < 1e-9);
   assert.equal(r.state.detector.profile, 'Snare');
   assert.equal(deserialize('not json').ok, false);
   assert.equal(deserialize('42').ok, false);

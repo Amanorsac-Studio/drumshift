@@ -1,0 +1,158 @@
+name: Release
+
+# Builds DRUMSHIFT for Windows and macOS. Pushing a tag like v0.2.3 also
+# publishes the files as a GitHub release.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  JUCE_TAG: '9.0.0'
+  WEBVIEW2_VERSION: '1.0.2903.40'
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Version
+        shell: bash
+        run: echo "VERSION=$(node -p "require('./package.json').version")" >> "$GITHUB_ENV"
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build web UI
+        run: pnpm run build
+      - name: JS tests
+        run: node --test
+      - name: Fetch JUCE
+        run: git clone --depth 1 --branch $env:JUCE_TAG https://github.com/juce-framework/JUCE.git "$env:RUNNER_TEMP\JUCE"
+      - name: Fetch WebView2 SDK
+        run: nuget install Microsoft.Web.WebView2 -Version $env:WEBVIEW2_VERSION -OutputDirectory "$env:RUNNER_TEMP\webview2"
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          "-DJUCE_DIR=$env:RUNNER_TEMP\JUCE"
+          "-DJUCE_WEBVIEW2_PACKAGE_LOCATION=$env:RUNNER_TEMP\webview2"
+      - name: Build
+        run: cmake --build build --target detector_test processor_test DrumshiftPlugin_VST3 DrumshiftPlugin_Standalone
+      - name: Native tests
+        run: |
+          .\build\detector_test.exe
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          .\build\processor_test.exe
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Package plug-in
+        shell: pwsh
+        run: |
+          $out = "out"; $stage = "stage"
+          New-Item -ItemType Directory -Force $out, $stage | Out-Null
+          Copy-Item -Recurse "build\DrumshiftPlugin_artefacts\Release\VST3\DRUMSHIFT.vst3" $stage
+          Copy-Item "build\DrumshiftPlugin_artefacts\Release\Standalone\DRUMSHIFT.exe" $stage
+          Copy-Item "packaging\INSTALL-Windows.txt" "$stage\INSTALL.txt"
+          Compress-Archive -Path "$stage\*" -DestinationPath "$out\DRUMSHIFT-$env:VERSION-Windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: out/*
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Version
+        run: echo "VERSION=$(node -p "require('./package.json').version")" >> "$GITHUB_ENV"
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build web UI
+        run: pnpm run build
+      - name: Fetch JUCE
+        run: git clone --depth 1 --branch "$JUCE_TAG" https://github.com/juce-framework/JUCE.git "$RUNNER_TEMP/JUCE"
+      - name: Install Ninja
+        run: command -v ninja || brew install ninja
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DJUCE_DIR=$RUNNER_TEMP/JUCE"
+      - name: Build
+        run: cmake --build build --target detector_test processor_test DrumshiftPlugin_VST3 DrumshiftPlugin_AU DrumshiftPlugin_Standalone
+      - name: Native tests
+        run: |
+          ./build/detector_test
+          ./build/processor_test
+      - name: Check binaries are universal
+        run: |
+          A=build/DrumshiftPlugin_artefacts/Release
+          lipo -archs "$A/VST3/DRUMSHIFT.vst3/Contents/MacOS/DRUMSHIFT"
+          lipo -archs "$A/AU/DRUMSHIFT.component/Contents/MacOS/DRUMSHIFT"
+          lipo -archs "$A/Standalone/DRUMSHIFT.app/Contents/MacOS/DRUMSHIFT"
+          lipo -archs "$A/VST3/DRUMSHIFT.vst3/Contents/MacOS/DRUMSHIFT" | grep -q arm64
+          lipo -archs "$A/VST3/DRUMSHIFT.vst3/Contents/MacOS/DRUMSHIFT" | grep -q x86_64
+      - name: Package
+        run: |
+          set -euo pipefail
+          A=build/DrumshiftPlugin_artefacts/Release
+          mkdir -p out zip root/Library/Audio/Plug-Ins/VST3 root/Library/Audio/Plug-Ins/Components root/Applications
+          # Ad-hoc sign so Apple Silicon will load the bundles (not a Developer ID signature).
+          for b in "$A/VST3/DRUMSHIFT.vst3" "$A/AU/DRUMSHIFT.component" "$A/Standalone/DRUMSHIFT.app"; do
+            codesign --force --deep --sign - "$b"
+            codesign --verify --deep --strict "$b"
+          done
+          ditto "$A/VST3/DRUMSHIFT.vst3" root/Library/Audio/Plug-Ins/VST3/DRUMSHIFT.vst3
+          ditto "$A/AU/DRUMSHIFT.component" root/Library/Audio/Plug-Ins/Components/DRUMSHIFT.component
+          ditto "$A/Standalone/DRUMSHIFT.app" root/Applications/DRUMSHIFT.app
+          pkgbuild --analyze --root root components.plist
+          # Install to the fixed locations; do not let the installer "relocate" the app.
+          /usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" components.plist || true
+          /usr/libexec/PlistBuddy -c "Set :1:BundleIsRelocatable false" components.plist || true
+          /usr/libexec/PlistBuddy -c "Set :2:BundleIsRelocatable false" components.plist || true
+          pkgbuild --root root --component-plist components.plist --install-location / \
+            --identifier com.amanorsac.drumshift --version "$VERSION" \
+            "out/DRUMSHIFT-$VERSION-macOS.pkg"
+          ditto "$A/VST3/DRUMSHIFT.vst3" zip/DRUMSHIFT.vst3
+          ditto "$A/AU/DRUMSHIFT.component" zip/DRUMSHIFT.component
+          ditto "$A/Standalone/DRUMSHIFT.app" zip/DRUMSHIFT.app
+          cp packaging/INSTALL-macOS.txt zip/INSTALL.txt
+          ditto -c -k --sequesterRsrc zip "out/DRUMSHIFT-$VERSION-macOS-universal.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Checksums
+        run: cd artifacts && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" artifacts/* --title "DRUMSHIFT $TAG" --notes-file packaging/RELEASE_NOTES.md

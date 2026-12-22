@@ -13,27 +13,33 @@ AudioProcessorValueTreeState::ParameterLayout DrumshiftProcessor::createLayout()
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "global.bypass", 1 }, "Bypass", false));
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "detect.profile", 1 }, "Source Profile",
         StringArray { "Kick", "Snare", "Tom", "Floor Tom", "Percussion", "Custom" }, 1));
+    // Threshold: an absolute level gate in dBFS, drawn as the line on the
+    // editor's scope. Sensitivity: how readily a new hit is accepted on top
+    // of what is still ringing (flams, rolls, ghost notes). Retrigger: hard
+    // minimum time between triggers. See RealtimeDetector.h.
+    auto hzText = [] (float v, int)
+    {
+        return v >= 1000.0f ? String (v / 1000.0f, v >= 10000.0f ? 1 : 2) + " kHz"
+                            : String (roundToInt (v)) + " Hz";
+    };
+    NormalisableRange<float> hzRange (drumshift::DetectionFilter::kMinHz, drumshift::DetectionFilter::kMaxHz);
+    hzRange.setSkewForCentre (632.0f);
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "detect.thresholdDb", 1 }, "Threshold",
+        NormalisableRange<float> (-60.0f, 0.0f), -36.0f,
+        AudioParameterFloatAttributes().withStringFromValueFunction (
+            [] (float v, int) { return String (v, 1) + " dB"; })));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "detect.sensitivity", 1 }, "Sensitivity",
-        NormalisableRange<float> (0.0f, 1.0f), 0.68f,
-        AudioParameterFloatAttributes().withStringFromValueFunction ([pct] (float v, int) { return pct (v); })));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "detect.bleedReject", 1 }, "Bleed Reject",
-        NormalisableRange<float> (0.0f, 1.0f), 0.72f,
-        AudioParameterFloatAttributes().withStringFromValueFunction ([pct] (float v, int) { return pct (v); })));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "detect.ghostNotes", 1 }, "Ghost Notes",
-        NormalisableRange<float> (0.0f, 1.0f), 0.45f,
+        NormalisableRange<float> (0.0f, 1.0f), 0.5f,
         AudioParameterFloatAttributes().withStringFromValueFunction ([pct] (float v, int) { return pct (v); })));
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "detect.mode", 1 }, "Mode",
         StringArray { "Studio", "Live" }, 1));
-    layout.add (std::make_unique<AudioParameterBool> (ParameterID { "detect.focusEnabled", 1 },
-        "Frequency Focus", false));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "detect.focusHz", 1 },
-        "Focus Frequency", NormalisableRange<float> (30.0f, 240.0f, 1.0f, 0.45f), 62.0f,
-        AudioParameterFloatAttributes().withStringFromValueFunction (
-            [] (float v, int) { return String (roundToInt (v)) + " Hz"; })));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "detect.focusWidth", 1 },
-        "Focus Bandwidth", NormalisableRange<float> (12.0f, 48.0f, 1.0f), 24.0f,
-        AudioParameterFloatAttributes().withStringFromValueFunction (
-            [] (float v, int) { return String (roundToInt (v)) + " Hz"; })));
+    // Detection range: what the detector listens to. Fully open = bypass.
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "detect.lowCut", 1 },
+        "Detect Low Cut", hzRange, drumshift::DetectionFilter::kMinHz,
+        AudioParameterFloatAttributes().withStringFromValueFunction (hzText)));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "detect.highCut", 1 },
+        "Detect High Cut", hzRange, drumshift::DetectionFilter::kMaxHz,
+        AudioParameterFloatAttributes().withStringFromValueFunction (hzText)));
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "align.mode", 1 }, "Alignment",
         StringArray { "Transient", "Phase", "Manual" }, 2));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "align.offset", 1 }, "Offset",
@@ -45,14 +51,22 @@ AudioProcessorValueTreeState::ParameterLayout DrumshiftProcessor::createLayout()
         NormalisableRange<float> (0.0f, 1.0f), 0.82f,
         AudioParameterFloatAttributes().withStringFromValueFunction ([pct] (float v, int) { return pct (v); })));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "mix.replace", 1 }, "Replace",
-        NormalisableRange<float> (0.0f, 1.0f), 0.68f,
+        NormalisableRange<float> (0.0f, 1.0f), 1.0f,
         AudioParameterFloatAttributes().withStringFromValueFunction ([pct] (float v, int) { return pct (v); })));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "output.gain", 1 }, "Output",
         NormalisableRange<float> (-24.0f, 12.0f), 0.0f,
         AudioParameterFloatAttributes().withStringFromValueFunction (
             [] (float v, int) { return String (v, 1) + " dB"; })));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "input.gain", 1 }, "Input",
+        NormalisableRange<float> (-12.0f, 12.0f), 0.0f,
+        AudioParameterFloatAttributes().withStringFromValueFunction (
+            [] (float v, int) { return (v >= 0.0f ? String ("+") : String()) + String (v, 1) + " dB"; })));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "detect.retrigger", 1 }, "Retrigger",
+        NormalisableRange<float> (0.0f, 250.0f), 35.0f,
+        AudioParameterFloatAttributes().withStringFromValueFunction (
+            [] (float v, int) { return String (roundToInt (v)) + " ms"; })));
 
-    for (int l = 1; l <= 4; ++l)
+    for (int l = 1; l <= drumshift::VoiceEngine::kLayers; ++l)
     {
         const String base = "layer" + String (l);
         const String disp = "Layer " + String (l);
@@ -61,10 +75,30 @@ AudioProcessorValueTreeState::ParameterLayout DrumshiftProcessor::createLayout()
             NormalisableRange<float> (-60.0f, 12.0f), 0.0f,
             AudioParameterFloatAttributes().withStringFromValueFunction (
                 [] (float v, int) { return v <= -59.5f ? String ("-inf") : String (v, 1) + " dB"; })));
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { base + ".pan", 1 }, disp + " Pan",
-            NormalisableRange<float> (-1.0f, 1.0f), 0.0f));
         layout.add (std::make_unique<AudioParameterBool> (ParameterID { base + ".solo", 1 }, disp + " Solo", false));
         layout.add (std::make_unique<AudioParameterBool> (ParameterID { base + ".mute", 1 }, disp + " Mute", false));
+        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { base + ".tune", 1 }, disp + " Tune",
+            NormalisableRange<float> (-12.0f, 12.0f), 0.0f,
+            AudioParameterFloatAttributes().withStringFromValueFunction (
+                [] (float v, int) { return (v > 0.0f ? String ("+") : String()) + String (roundToInt (v)) + " st"; })));
+        layout.add (std::make_unique<AudioParameterBool> (ParameterID { base + ".phase", 1 }, disp + " Phase", false));
+        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { base + ".attack", 1 }, disp + " Attack",
+            NormalisableRange<float> (0.0f, 150.0f), 0.0f,
+            AudioParameterFloatAttributes().withStringFromValueFunction (
+                [] (float v, int) { return String (roundToInt (v)) + " ms"; })));
+        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { base + ".sustain", 1 }, disp + " Sustain",
+            NormalisableRange<float> (0.0f, 1500.0f), 1500.0f,
+            AudioParameterFloatAttributes().withStringFromValueFunction (
+                [] (float v, int) { return v >= 1499.5f ? String ("Full") : String (roundToInt (v)) + " ms"; })));
+        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { base + ".release", 1 }, disp + " Release",
+            NormalisableRange<float> (10.0f, 2000.0f), 450.0f,
+            AudioParameterFloatAttributes().withStringFromValueFunction (
+                [] (float v, int) { return String (roundToInt (v)) + " ms"; })));
+        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { base + ".dynamics", 1 }, disp + " Dynamics",
+            NormalisableRange<float> (0.0f, 1.0f), 1.0f,
+            AudioParameterFloatAttributes().withStringFromValueFunction ([pct] (float v, int) { return pct (v); })));
+        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { base + ".velocity", 1 }, disp + " Velocity",
+            NormalisableRange<float> (-1.0f, 1.0f), 0.0f));
     }
     return layout;
 }
@@ -80,8 +114,8 @@ DrumshiftProcessor::DrumshiftProcessor()
 void DrumshiftProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     detector.prepare (sampleRate);
-    focusFilter.prepare (sampleRate);
-    voices.prepare (sampleRate);           // message thread: allocation OK here
+    detectFilter.prepare (sampleRate);
+    voices.prepare (sampleRate);           // not processing here: allocation OK
     // Hosts may vary block size after prepareToPlay. Reserve the full supported
     // contract ceiling off the audio thread so processBlock never allocates or
     // silently stops processing a larger block.
@@ -92,6 +126,12 @@ void DrumshiftProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     pendingNoteOffSamples = -1;
     currentSampleRate.store (sampleRate, std::memory_order_relaxed);
     setLatencySamples (0);                 // Live-style causal triggering
+
+    // Slot buffers are stored at the engine rate. If the rate changed (or the
+    // session state arrived before the first prepare), rebuild them from
+    // their files so they play at the right pitch.
+    if (std::abs (slotsPreparedRate - sampleRate) > 0.5)
+        restoreSlotsFromState();
 }
 
 void DrumshiftProcessor::releaseResources()
@@ -135,13 +175,12 @@ void DrumshiftProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& m
 
     // Settings snapshot (atomic parameter reads; no locks).
     drumshift::DetectorSettings ds;
-    ds.sensitivity  = apvts.getRawParameterValue ("detect.sensitivity")->load();
-    ds.bleedReject  = apvts.getRawParameterValue ("detect.bleedReject")->load();
-    ds.ghostNotes   = apvts.getRawParameterValue ("detect.ghostNotes")->load();
-    ds.profileIndex = (int) apvts.getRawParameterValue ("detect.profile")->load();
+    ds.thresholdDb = apvts.getRawParameterValue ("detect.thresholdDb")->load();
+    ds.sensitivity = apvts.getRawParameterValue ("detect.sensitivity")->load();
+    ds.retriggerMs = apvts.getRawParameterValue ("detect.retrigger")->load();
     detector.setSettings (ds);
 
-    for (int l = 0; l < 4; ++l)
+    for (int l = 0; l < drumshift::VoiceEngine::kLayers; ++l)
     {
         const String base = "layer" + String (l + 1);
         drumshift::VoiceEngine::LayerParams lp;
@@ -150,12 +189,20 @@ void DrumshiftProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& m
         lp.solo    = apvts.getRawParameterValue (base + ".solo")->load() > 0.5f;
         const float gDb = apvts.getRawParameterValue (base + ".gain")->load();
         lp.gainLin = gDb <= -59.5f ? 0.0f : Decibels::decibelsToGain (gDb);
+        lp.tuneSemitones  = apvts.getRawParameterValue (base + ".tune")->load();
+        lp.phaseInvert    = apvts.getRawParameterValue (base + ".phase")->load() > 0.5f;
+        lp.attackMs       = apvts.getRawParameterValue (base + ".attack")->load();
+        lp.sustainMs      = apvts.getRawParameterValue (base + ".sustain")->load();
+        lp.releaseMs      = apvts.getRawParameterValue (base + ".release")->load();
+        lp.dynamicsAmount = apvts.getRawParameterValue (base + ".dynamics")->load();
+        lp.velocityCurve  = apvts.getRawParameterValue (base + ".velocity")->load();
         voices.setLayer (l, lp);
     }
 
     const float dynamics = apvts.getRawParameterValue ("dynamics.amount")->load();
     const float replace  = apvts.getRawParameterValue ("mix.replace")->load();
     const float outGain  = Decibels::decibelsToGain (apvts.getRawParameterValue ("output.gain")->load());
+    const float inGain   = Decibels::decibelsToGain (apvts.getRawParameterValue ("input.gain")->load());
     const float polarity = apvts.getRawParameterValue ("align.polarity")->load() > 0.5f ? -1.0f : 1.0f;
     const int   note     = midiNoteForProfile();
 
@@ -172,45 +219,42 @@ void DrumshiftProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& m
     {
         float acc = 0.0f;
         for (int ch = 0; ch < numCh; ++ch) acc += buffer.getReadPointer (ch)[i];
-        mono[i] = acc / (float) jmax (1, numCh);
+        mono[i] = (acc / (float) jmax (1, numCh)) * inGain;
     }
 
-    // Live peak feed for the editor waveform (one min/max pair per bucket).
+    // Detection range affects only the detector tap; the audio you hear is
+    // never filtered. Fully open is a true bypass.
+    detectFilter.process (mono, numSamples,
+        apvts.getRawParameterValue ("detect.lowCut")->load(),
+        apvts.getRawParameterValue ("detect.highCut")->load());
+
+    // Live peak feed for the editor scope (one min/max pair per bucket). Taken
+    // after input gain and the detection range, so the scope shows exactly
+    // the signal the threshold line is compared against.
     const int64_t streamBase = samplesProcessed.load (std::memory_order_relaxed);
     for (int i = 0; i < numSamples; ++i)
     {
         const float v = mono[i];
         if (v < bucketMin) bucketMin = v;
         if (v > bucketMax) bucketMax = v;
+        bucketSumSq += v * v;
         if (++bucketPhase >= kPeakBucket)
         {
             const int64_t w = peakWriteIdx.load (std::memory_order_relaxed);
-            peakRing[(size_t) ((w % kPeakRing) * 2)]     = bucketMin;
-            peakRing[(size_t) ((w % kPeakRing) * 2 + 1)] = bucketMax;
+            const size_t base = (size_t) ((w % kPeakRing) * 3);
+            peakRing[base]     = bucketMin;
+            peakRing[base + 1] = bucketMax;
+            peakRing[base + 2] = std::sqrt (bucketSumSq / (float) kPeakBucket);
             peakWriteIdx.store (w + 1, std::memory_order_release);
-            bucketMin = bucketMax = 0.0f;
+            bucketMin = bucketMax = bucketSumSq = 0.0f;
             bucketPhase = 0;
         }
     }
 
-    // Frequency Focus affects only the detector tap. The dry signal remains
-    // untouched. Coefficients are bounded and recalculated once per block;
-    // processing is allocation-free and constant-time on the audio thread.
-    if (apvts.getRawParameterValue ("detect.focusEnabled")->load() > 0.5f)
-    {
-        focusFilter.process (mono, numSamples,
-            apvts.getRawParameterValue ("detect.focusHz")->load(),
-            apvts.getRawParameterValue ("detect.focusWidth")->load());
-    }
-    else
-    {
-        focusFilter.reset();
-    }
-
-    // Detect and trigger.
+    // Detect and trigger. The detector applies threshold, sensitivity and
+    // retrigger itself; every hit it emits is played.
     detector.process (mono, numSamples, [this, &midi, dynamics, note, streamBase] (const drumshift::Hit& hit)
     {
-        if (hit.isBleed) return;                       // rejected candidates stay silent
         const float mapped = drumshift::mapDynamics01 (hit.velocity01, dynamics);
         voices.trigger (mapped, hit.offsetInBlock);
         const int vel = jlimit (1, 127, roundToInt (mapped * 127.0f));
@@ -244,19 +288,25 @@ void DrumshiftProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& m
     auto* rep = replacementBus.getWritePointer (0);
     voices.render (rep, numSamples);
 
-    // Blend: dry * (1-replace) + replacement * replace, output trim + soft clip.
+    // Blend: dry * (1-replace) + replacement * replace, output trim, then a
+    // continuous soft knee above -1 dBFS (transparent below it).
     const float dryG = 1.0f - replace;
+    float blockPeak = 0.0f;
     for (int ch = 0; ch < numCh; ++ch)
     {
         auto* d = buffer.getWritePointer (ch);
         for (int i = 0; i < numSamples; ++i)
         {
             float v = (d[i] * dryG + rep[i] * replace * polarity) * outGain;
-            if (v > 1.0f)  v = 1.0f - 1.0f / (1.0f + v);
-            if (v < -1.0f) v = -1.0f + 1.0f / (1.0f - v);
+            const float av = std::abs (v);
+            if (av > 0.89f)
+                v = std::copysign (0.89f + 0.11f * std::tanh ((av - 0.89f) / 0.11f), v);
+            if (av > blockPeak) blockPeak = jmin (1.0f, av);
             d[i] = v;
         }
     }
+    if (blockPeak > outputPeak.load (std::memory_order_relaxed))
+        outputPeak.store (blockPeak, std::memory_order_relaxed);
 
     // Sample-browser preview plays through at fixed gain, independent of the
     // replace mix, so auditioning works even at REPLACE 0%.
@@ -286,27 +336,164 @@ void DrumshiftProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
         if (xml->hasTagName (apvts.state.getType()))
+        {
             apvts.replaceState (ValueTree::fromXml (*xml));
+            restoreSlotsFromState();
+        }
 }
 
 bool DrumshiftProcessor::installUserSample (int layer, std::vector<float> samples)
 {
     if (layer < 0 || layer >= drumshift::VoiceEngine::kLayers || samples.empty())
         return false;
-    const auto maxSamples = (size_t) (currentSampleRate.load (std::memory_order_relaxed) * 30.0);
-    if (samples.size() > maxSamples) return false;
 
+    // Swap the buffer only while the audio callback is provably outside
+    // processBlock. A stopped transport or an unprepared plugin drains
+    // immediately; a running one drains within a block.
     suspendProcessing (true);
-    for (int waited = 0; waited < 100 && processingDepth.load (std::memory_order_acquire) > 0; ++waited)
+    for (int waited = 0; waited < 400 && processingDepth.load (std::memory_order_acquire) > 0; ++waited)
         Thread::sleep (1);
-    if (processingDepth.load (std::memory_order_acquire) > 0)
-    {
-        suspendProcessing (false);
-        return false;
-    }
-    voices.setUserSample (layer, std::move (samples));
+    const bool drained = processingDepth.load (std::memory_order_acquire) == 0;
+    if (drained)
+        voices.setUserSample (layer, std::move (samples));
     suspendProcessing (false);
+    return drained;
+}
+
+// Decode any supported audio file to mono at targetRate. Sums channels,
+// trims digital silence before the first transient (so the replacement
+// lands on the hit), and band-limits when resampling.
+bool DrumshiftProcessor::decodeFileMono (const File& file, double targetRate, std::vector<float>& out)
+{
+    AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::unique_ptr<AudioFormatReader> reader (formats.createReaderFor (file));
+    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate < 4000.0
+        || reader->lengthInSamples > (int64) (reader->sampleRate * 30.0)
+        || reader->numChannels < 1 || reader->numChannels > 8 || targetRate < 4000.0)
+        return false;
+
+    AudioBuffer<float> source ((int) reader->numChannels, (int) reader->lengthInSamples);
+    if (! reader->read (&source, 0, source.getNumSamples(), 0, true, true)) return false;
+
+    const int n = source.getNumSamples();
+    std::vector<float> mono ((size_t) n + 16, 0.0f);
+    float peak = 0.0f;
+    for (int i = 0; i < n; ++i)
+    {
+        float v = 0.0f;
+        for (int ch = 0; ch < source.getNumChannels(); ++ch) v += source.getSample (ch, i);
+        v /= (float) source.getNumChannels();
+        mono[(size_t) i] = v;
+        peak = jmax (peak, std::abs (v));
+    }
+    if (peak < 1.0e-6f) return false;      // silent file
+
+    // Leading silence would delay every replacement hit; skip up to the
+    // first sample above -60 dB relative to the file's peak.
+    int start = 0;
+    const float gate = peak * 0.001f;
+    while (start < n - 1 && std::abs (mono[(size_t) start]) < gate) ++start;
+    start = jmax (0, start - 1);
+
+    const int usable = n - start;
+    const int outputCount = jmax (2, roundToInt ((double) usable * targetRate / reader->sampleRate));
+    out.assign ((size_t) outputCount, 0.0f);
+    if (std::abs (reader->sampleRate - targetRate) < 0.5)
+    {
+        std::copy_n (mono.begin() + start, jmin (usable, outputCount), out.begin());
+    }
+    else
+    {
+        LagrangeInterpolator interpolator;
+        interpolator.process (reader->sampleRate / targetRate, mono.data() + start, out.data(), outputCount);
+    }
     return true;
+}
+
+bool DrumshiftProcessor::loadSlotFromFile (int layer, const File& file)
+{
+    if (layer < 0 || layer >= drumshift::VoiceEngine::kLayers || ! file.existsAsFile()) return false;
+    std::vector<float> samples;
+    if (! decodeFileMono (file, currentSampleRate.load (std::memory_order_relaxed), samples)) return false;
+    if (! installUserSample (layer, std::move (samples))) return false;
+
+    const ScopedLock sl (slotLock);
+    slots[(size_t) layer] = { file.getFileNameWithoutExtension(), file.getFullPathName() };
+    apvts.state.setProperty ("slot" + String (layer + 1) + "Path", file.getFullPathName(), nullptr);
+    apvts.state.setProperty ("slot" + String (layer + 1) + "Name", file.getFileNameWithoutExtension(), nullptr);
+    return true;
+}
+
+bool DrumshiftProcessor::loadSlotFromMemory (int layer, const String& name, std::vector<float> samples)
+{
+    if (! installUserSample (layer, std::move (samples))) return false;
+    const ScopedLock sl (slotLock);
+    slots[(size_t) layer] = { name.isNotEmpty() ? name : String ("Sample"), {} };
+    apvts.state.removeProperty ("slot" + String (layer + 1) + "Path", nullptr);
+    apvts.state.removeProperty ("slot" + String (layer + 1) + "Name", nullptr);
+    return true;
+}
+
+void DrumshiftProcessor::clearSlot (int layer)
+{
+    if (layer < 0 || layer >= drumshift::VoiceEngine::kLayers) return;
+    suspendProcessing (true);
+    for (int waited = 0; waited < 400 && processingDepth.load (std::memory_order_acquire) > 0; ++waited)
+        Thread::sleep (1);
+    const bool drained = processingDepth.load (std::memory_order_acquire) == 0;
+    if (drained) voices.clearUserSample (layer);
+    suspendProcessing (false);
+    if (! drained) return;
+
+    const ScopedLock sl (slotLock);
+    slots[(size_t) layer] = {};
+    apvts.state.removeProperty ("slot" + String (layer + 1) + "Path", nullptr);
+    apvts.state.removeProperty ("slot" + String (layer + 1) + "Name", nullptr);
+}
+
+String DrumshiftProcessor::getSlotName (int layer) const
+{
+    if (layer < 0 || layer >= drumshift::VoiceEngine::kLayers) return {};
+    const ScopedLock sl (slotLock);
+    return slots[(size_t) layer].name;
+}
+
+String DrumshiftProcessor::getSlotPath (int layer) const
+{
+    if (layer < 0 || layer >= drumshift::VoiceEngine::kLayers) return {};
+    const ScopedLock sl (slotLock);
+    return slots[(size_t) layer].path;
+}
+
+// Bring the slots in line with the session/preset state: file-backed slots
+// are (re)loaded at the current engine rate, slots the state does not name
+// are emptied. Slots filled from memory (no file path) are left alone unless
+// the state names a file for them.
+void DrumshiftProcessor::restoreSlotsFromState()
+{
+    const double rate = currentSampleRate.load (std::memory_order_relaxed);
+    for (int l = 0; l < drumshift::VoiceEngine::kLayers; ++l)
+    {
+        const String path = apvts.state.getProperty ("slot" + String (l + 1) + "Path", "").toString();
+        const String current = getSlotPath (l);
+        if (path.isEmpty())
+        {
+            if (current.isNotEmpty()) clearSlot (l);
+            continue;
+        }
+        const File file (path);
+        if (! loadSlotFromFile (l, file))
+        {
+            // Missing or unreadable file: keep the name so the editor can say
+            // which sample is offline instead of silently showing an empty box.
+            if (voices.hasSample (l)) clearSlot (l);
+            const ScopedLock sl (slotLock);
+            slots[(size_t) l] = { apvts.state.getProperty ("slot" + String (l + 1) + "Name", file.getFileNameWithoutExtension()).toString()
+                                      + " (missing)", {} };
+        }
+    }
+    slotsPreparedRate = rate;
 }
 
 bool DrumshiftProcessor::previewSample (std::vector<float> samples)
@@ -317,7 +504,7 @@ bool DrumshiftProcessor::previewSample (std::vector<float> samples)
 
     previewPos.store (-1, std::memory_order_release);
     suspendProcessing (true);
-    for (int waited = 0; waited < 100 && processingDepth.load (std::memory_order_acquire) > 0; ++waited)
+    for (int waited = 0; waited < 400 && processingDepth.load (std::memory_order_acquire) > 0; ++waited)
         Thread::sleep (1);
     if (processingDepth.load (std::memory_order_acquire) > 0)
     {
@@ -338,17 +525,6 @@ juce::String DrumshiftProcessor::getSampleFolder() const
 void DrumshiftProcessor::setSampleFolder (const juce::String& path)
 {
     apvts.state.setProperty ("sampleFolder", path, nullptr);
-}
-
-void DrumshiftProcessor::removeUserSample (int layer)
-{
-    if (layer < 0 || layer >= drumshift::VoiceEngine::kLayers) return;
-    suspendProcessing (true);
-    for (int waited = 0; waited < 100 && processingDepth.load (std::memory_order_acquire) > 0; ++waited)
-        Thread::sleep (1);
-    if (processingDepth.load (std::memory_order_acquire) == 0)
-        voices.clearUserSample (layer);
-    suspendProcessing (false);
 }
 
 AudioProcessorEditor* DrumshiftProcessor::createEditor()

@@ -1,0 +1,47 @@
+<!doctype html><html lang="en"><head><meta charset="UTF-8"><title>DRUMSHIFT live-mode simulator</title><link rel="stylesheet" href="/src/style.css"></head><body><main id="app"></main>
+<script>
+// Dev fixture: stands in for the JUCE WebView backend so the live-mode UI
+// (scope feed, slots, folder browser, search) can be exercised in a plain
+// browser. Not shipped: vite builds index.html only.
+(() => {
+  const L = {}; const fire = (n, p) => (L[n] || []).forEach((f) => f(p));
+  const params = { 'detect.thresholdDb': -36, 'detect.sensitivity': 0.5, 'detect.retrigger': 35, 'input.gain': 0, 'output.gain': 0, 'mix.replace': 1, 'detect.lowCut': 20, 'detect.highCut': 20000, 'detect.profile': 1 };
+  for (let i = 1; i <= 8; i++) Object.assign(params, { [`layer${i}.enabled`]: 1, [`layer${i}.gain`]: 0, [`layer${i}.solo`]: 0, [`layer${i}.mute`]: 0, [`layer${i}.tune`]: 0, [`layer${i}.phase`]: 0, [`layer${i}.attack`]: 0, [`layer${i}.sustain`]: 1500, [`layer${i}.release`]: 450, [`layer${i}.dynamics`]: 1, [`layer${i}.velocity`]: 0 });
+  const slots = Array.from({ length: 8 }, () => ({ name: '', path: '' }));
+  const root = 'C:\\Samples';
+  const tree = { '': { folders: ['Kicks', 'Snares', 'Toms'], files: [] },
+    'Kicks': { folders: ['Acoustic'], files: ['Kick Deep 01', 'Kick Deep 02', 'Kick Punchy <b>x</b>', 'Kick Tight 10', 'Kick Tight 2'] },
+    'Kicks/Acoustic': { folders: [], files: Array.from({ length: 60 }, (_, i) => `Maple 22in Kick v${i + 1}`) },
+    'Snares': { folders: [], files: ['Snare Brass 14x6.5 Center', 'Snare Maple Rimshot', 'Snare Steel Ghost'] }, 'Toms': { folders: [], files: [] } };
+  const entry = (rel, n) => ({ path: `${root}\\${rel.replace(/\//g, '\\')}\\${n}.wav`, name: n, ext: 'WAV', size: 180000 + n.length * 9000, folder: rel });
+  const list = (rel) => { const t = tree[rel]; if (!t) return; const abs = rel ? `${root}\\${rel.replace(/\//g, '\\')}` : root;
+    fire('ds_dirList', { root, rootName: 'Samples', path: abs, name: rel.split('/').pop() || 'Samples', rel, parent: rel ? (rel.includes('/') ? `${root}\\${rel.split('/').slice(0, -1).join('\\')}` : root) : null,
+      folders: t.folders.map((f) => ({ name: f, path: `${abs}\\${f}` })), files: t.files.map((n) => entry(rel, n)), truncated: false }); };
+  const relOf = (abs) => abs === root ? '' : abs.slice(root.length + 1).replace(/\\/g, '/');
+  let stream = 0, hitCount = 0, running = true; window.__sim = { log: [], params, slots, set running(v) { running = v; } };
+  window.__JUCE__ = { backend: {
+    addEventListener: (n, f) => { (L[n] = L[n] || []).push(f); },
+    emitEvent: (n, p) => { window.__sim.log.push([n, p]);
+      if (n === 'ds_ready') { setTimeout(() => { list(''); fire('ds_presetList', [{ name: 'Rock Kit', path: 'p1' }]); }, 30); }
+      if (n === 'ds_setParam') params[p.id] = p.value;
+      if (n === 'ds_openDir') list(relOf(p.path));
+      if (n === 'ds_useFile') { slots[p.layer] = { name: p.path.split('\\').pop().replace(/\.wav$/, ''), path: p.path }; fire('ds_toast', `${slots[p.layer].name} on channel ${p.layer + 1}`); }
+      if (n === 'ds_clearSample') slots[p.layer] = { name: '', path: '' };
+      if (n === 'ds_search') { const w = p.query.toLowerCase().split(/\s+/).filter(Boolean); const files = [];
+        for (const [rel, t] of Object.entries(tree)) for (const f of t.files) if (w.every((x) => `${rel}/${f}`.toLowerCase().includes(x))) files.push(entry(rel, f));
+        setTimeout(() => fire('ds_searchResults', { query: p.query, files, truncated: false }), 60); } } } };
+  // 20 Hz state frames: a kick every 0.5 s at varying level, a quiet ghost between, plus noise.
+  const sr = 48000, B = 256;
+  setInterval(() => {
+    const peaks = [], hits = []; const n = running ? Math.round(sr * 0.05 / B) : 0;
+    for (let k = 0; k < n; k++) { const t0 = stream / sr; const beat = t0 % 0.5, idx = Math.floor(t0 / 0.5);
+      const amp = [0.7, 0.35, 0.55, 0.12][idx % 4]; let a = 0.003 * Math.random();
+      if (beat < 0.25) a += amp * Math.exp(-beat * 16);
+      const g = t0 % 0.5 - 0.25; if (g >= 0 && g < 0.1) a += 0.02 * Math.exp(-g * 40);
+      const thr = Math.pow(10, params['detect.thresholdDb'] / 20);
+      if (beat < B / sr && amp >= thr) { hits.push({ pos: stream, vel: Math.min(1, amp / 0.7), conf: 0.9, ghost: amp < 0.2 }); hitCount++; }
+      peaks.push(-a * (0.8 + Math.random() * 0.2), a, a * 0.5); stream += B; }
+    fire('ds_state', { params: { ...params }, sampleRate: sr, streamSamples: stream, hitCount, outPeak: 0.3, peaks, hits, slots: slots.map((s) => ({ ...s })) });
+  }, 50);
+})();
+</script><script type="module" src="/src/app.js"></script></body></html>

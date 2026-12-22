@@ -1,8 +1,10 @@
 #pragma once
+#include <limits>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "../../Engine/RealtimeDetector.h"
 #include "../../Engine/SampleVoices.h"
-#include "../../Engine/FocusBandFilter.h"
+#include "../../Engine/DetectionFilter.h"
+#include <juce_audio_formats/juce_audio_formats.h>
 
 // DRUMSHIFT VST3/Standalone processor. Realtime path: input tap -> detector
 // -> voice triggers + MIDI out -> dry/replacement blend -> output trim.
@@ -33,9 +35,17 @@ public:
 
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
-    bool installUserSample (int layer, std::vector<float> samples);
-    void removeUserSample (int layer);
     bool previewSample (std::vector<float> samples);
+
+    // --- Sample slots. The processor owns them (not the editor), so a slot
+    // survives closing the plugin window, and file-backed slots are saved
+    // with the host session and with presets. Any non-audio thread.
+    static bool decodeFileMono (const juce::File& file, double targetRate, std::vector<float>& out);
+    bool loadSlotFromFile (int layer, const juce::File& file);
+    bool loadSlotFromMemory (int layer, const juce::String& name, std::vector<float> samplesAtEngineRate);
+    void clearSlot (int layer);
+    juce::String getSlotName (int layer) const;
+    juce::String getSlotPath (int layer) const;
 
     // Message-thread only; persisted with host state so the browser reopens
     // on the same folder next session.
@@ -47,15 +57,16 @@ public:
     // Meter values for the editor (relaxed atomics, written on audio thread).
     std::atomic<float> lastHitVelocity { 0.0f };
     std::atomic<int>   hitCount { 0 };
+    std::atomic<float> outputPeak { 0.0f };   // post-blend, decays on read
 
     // --- Live feed to the WebView editor (single-producer / single-consumer,
     // lock-free rings written on the audio thread, drained on a UI timer).
     struct LiveHit { int64_t pos; float vel; float conf; uint8_t ghost; };
     static constexpr int kHitRing = 512;
-    static constexpr int kPeakRing = 8192;          // min/max pairs (~43 s @48k/256)
+    static constexpr int kPeakRing = 8192;          // buckets (~43 s @48k/256)
     static constexpr int kPeakBucket = 256;         // samples per pair
     std::array<LiveHit, kHitRing> hitRing;
-    std::array<float, kPeakRing * 2> peakRing;
+    std::array<float, kPeakRing * 3> peakRing;   // min, max, rms per bucket
     std::atomic<int64_t> hitWriteIdx { 0 };
     std::atomic<int64_t> peakWriteIdx { 0 };
     std::atomic<int64_t> samplesProcessed { 0 };
@@ -66,13 +77,20 @@ private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
     drumshift::RealtimeDetector detector;
-    drumshift::FocusBandFilter focusFilter;
+    drumshift::DetectionFilter detectFilter;
     drumshift::VoiceEngine voices;
     juce::AudioBuffer<float> monoScratch, replacementBus;
     int midiNoteForProfile() const noexcept;
     int pendingNoteOffSamples = -1;
     int pendingNote = 38;
-    float bucketMin = 0.0f, bucketMax = 0.0f;
+
+    bool installUserSample (int layer, std::vector<float> samples);
+    void restoreSlotsFromState();
+    struct Slot { juce::String name, path; };
+    std::array<Slot, drumshift::VoiceEngine::kLayers> slots;
+    mutable juce::CriticalSection slotLock;
+    double slotsPreparedRate = 0.0;
+    float bucketMin = 0.0f, bucketMax = 0.0f, bucketSumSq = 0.0f;
     int   bucketPhase = 0;
 
     // Sample-browser preview: buffer swapped on the message thread under

@@ -4,3 +4,5 @@ dist/
 .spec-render/
 *.log
 release/
+build/
+out/

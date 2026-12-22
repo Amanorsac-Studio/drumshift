@@ -19,26 +19,43 @@ export function makeRng(seed) {
 // --- Synthesized factory voices -------------------------------------------
 // Each layer role gets 4 round-robin variants generated deterministically.
 
+// Preset table mirrors Source/Engine/SampleVoices.h's kLayerPresets exactly —
+// same 4 kinds of synthesis formula, same per-preset carrier/decay constants,
+// so the JS reference engine and the native voice engine produce voices with
+// the same character (not sample-identical PRNG streams, since this uses the
+// JS mulberry32 stream directly rather than porting the C++ seed byte-for-
+// byte, but the same shape/duration/decay per layer).
+const LAYER_PRESETS = {
+  body:  { kind: 'tonalDrop', freq: 190, freqModExp: 60, envExp: 18, dur: 0.28 },
+  crack: { kind: 'noiseBurst', envExp: 60, dur: 0.12 },
+  room:  { kind: 'noiseDecay', envExp: 7, dur: 0.50 },
+  sub:   { kind: 'tonalSub', freq: 55, freqModExp: 30, envExp: 9, dur: 0.35 },
+  tom1:  { kind: 'tonalDrop', freq: 140, freqModExp: 55, envExp: 15, dur: 0.30 },
+  tom2:  { kind: 'tonalDrop', freq: 100, freqModExp: 50, envExp: 11, dur: 0.34 },
+  oh:    { kind: 'noiseDecay', envExp: 4, dur: 0.70 },
+  amb:   { kind: 'noiseDecay', envExp: 2.5, dur: 0.95 }
+};
+
 function synthVoice(role, variant, sampleRate) {
   const rng = makeRng(0xd5 + variant * 977 + role.length * 131);
-  const dur = { body: 0.28, crack: 0.12, room: 0.5, sub: 0.35 }[role] ?? 0.25;
-  const n = Math.floor(sampleRate * dur);
+  const p = LAYER_PRESETS[role] ?? LAYER_PRESETS.body;
+  const n = Math.floor(sampleRate * p.dur);
   const out = new Float32Array(n);
   const detune = 1 + (variant - 1.5) * 0.015;
   for (let i = 0; i < n; i++) {
     const t = i / sampleRate;
     let v = 0;
-    if (role === 'body') {
-      const f = 190 * detune * (1 + 0.6 * Math.exp(-t * 60)); // pitch drop
-      v = Math.sin(2 * Math.PI * f * t) * Math.exp(-t * 18)
+    if (p.kind === 'tonalDrop') {
+      const f = p.freq * detune * (1 + 0.6 * Math.exp(-t * p.freqModExp));
+      v = Math.sin(2 * Math.PI * f * t) * Math.exp(-t * p.envExp)
         + (rng() * 2 - 1) * Math.exp(-t * 45) * 0.5;
-    } else if (role === 'crack') {
-      v = (rng() * 2 - 1) * Math.exp(-t * 60);
-    } else if (role === 'room') {
-      v = (rng() * 2 - 1) * Math.exp(-t * 7) * 0.6;
-    } else if (role === 'sub') {
-      const f = 55 * detune * (1 + 0.4 * Math.exp(-t * 30));
-      v = Math.sin(2 * Math.PI * f * t) * Math.exp(-t * 9);
+    } else if (p.kind === 'noiseBurst') {
+      v = (rng() * 2 - 1) * Math.exp(-t * p.envExp);
+    } else if (p.kind === 'noiseDecay') {
+      v = (rng() * 2 - 1) * Math.exp(-t * p.envExp) * 0.6;
+    } else if (p.kind === 'tonalSub') {
+      const f = p.freq * detune * (1 + 0.4 * Math.exp(-t * p.freqModExp));
+      v = Math.sin(2 * Math.PI * f * t) * Math.exp(-t * p.envExp);
     }
     // 1 ms attack de-click ramp.
     const atk = Math.min(1, i / (sampleRate * 0.001));
@@ -47,11 +64,19 @@ function synthVoice(role, variant, sampleRate) {
   return out;
 }
 
+// Per-layer defaults for the new shaping parameters — mirrors
+// VoiceEngine::LayerParams defaults in SampleVoices.h exactly.
+const layerDefaults = () => ({ tune: 0, phase: false, attack: 0, sustain: 1500, release: 450, dynamics: 1, velocity: 0 });
+
 export const DEFAULT_LAYERS = [
-  { id: 'layer1', name: 'BODY', role: 'body', sample: 'Maple Center', color: '#d9a94a', gain: -1.2 },
-  { id: 'layer2', name: 'CRACK', role: 'crack', sample: 'Birch Rim', color: '#3ea6a0', gain: -3.4 },
-  { id: 'layer3', name: 'ROOM', role: 'room', sample: 'Studio B', color: '#8b67b8', gain: -5.1 },
-  { id: 'layer4', name: 'SUB', role: 'sub', sample: 'Low Bloom', color: '#c65a42', gain: -7.0 }
+  { id: 'layer1', name: 'BODY', role: 'body', sample: 'Maple Center', color: '#3d9bff', gain: -1.2, ...layerDefaults() },
+  { id: 'layer2', name: 'CRACK', role: 'crack', sample: 'Birch Rim', color: '#3fe0cf', gain: -3.4, ...layerDefaults() },
+  { id: 'layer3', name: 'ROOM', role: 'room', sample: 'Studio B', color: '#a78bfa', gain: -5.1, ...layerDefaults() },
+  { id: 'layer4', name: 'SUB', role: 'sub', sample: 'Low Bloom', color: '#f0b45a', gain: -7.0, ...layerDefaults() },
+  { id: 'layer5', name: 'TOM1', role: 'tom1', sample: 'Tom Hit', color: '#ff8a65', gain: -3.0, ...layerDefaults() },
+  { id: 'layer6', name: 'TOM2', role: 'tom2', sample: 'Floor Tom', color: '#4fd1c5', gain: -3.0, ...layerDefaults() },
+  { id: 'layer7', name: 'OH', role: 'oh', sample: 'Overhead', color: '#c084fc', gain: -6.0, ...layerDefaults() },
+  { id: 'layer8', name: 'AMB', role: 'amb', sample: 'Ambience', color: '#facc15', gain: -9.0, ...layerDefaults() }
 ];
 
 const voiceCache = new Map();
@@ -149,6 +174,44 @@ export function roundRobinSequence(count, variants, seed = 1) {
 
 const dbToGain = (db) => (db <= -60 ? 0 : Math.pow(10, db / 20));
 
+// Three-stage amplitude envelope over a voice's own age in samples — mirrors
+// envelopeGain() in Source/Engine/SampleVoices.h. attackSamples === 0 is a
+// hard vertical onset.
+function envelopeGain(ageSamples, attackSamples, sustainSamples, totalSamples) {
+  if (ageSamples < attackSamples) return attackSamples > 0 ? ageSamples / attackSamples : 1;
+  if (ageSamples < attackSamples + sustainSamples) return 1;
+  const releaseSamples = Math.max(1, totalSamples - attackSamples - sustainSamples);
+  const relPos = (ageSamples - attackSamples - sustainSamples) / releaseSamples;
+  return Math.exp(-relPos * 5.2);
+}
+
+// Per-layer dynamics + velocity-curve shaping — mirrors layerVelocityShape()
+// in Source/Engine/SampleVoices.h.
+function layerVelocityShape(v01, dynAmt, velCurve) {
+  const pivot = 0.5;
+  let afterDyn = pivot + (v01 - pivot) * Math.min(1, Math.max(0, dynAmt));
+  afterDyn = Math.min(1, Math.max(0.0001, afterDyn));
+  const k = Math.pow(2, Math.min(1, Math.max(-1, velCurve)) * 2);
+  return Math.pow(afterDyn, k);
+}
+
+// Linear resample by a fixed playback rate (pitch/tune) — mirrors the
+// fractional-position voice read in VoiceEngine::render().
+function resampleByRate(buf, rate) {
+  if (rate === 1) return buf;
+  const outLen = Math.max(1, Math.floor((buf.length - 1) / rate));
+  const out = new Float32Array(outLen);
+  let pos = 0;
+  for (let i = 0; i < outLen; i++) {
+    const i0 = Math.floor(pos);
+    const i1 = Math.min(buf.length - 1, i0 + 1);
+    const frac = pos - i0;
+    out[i] = buf[i0] * (1 - frac) + buf[i1] * frac;
+    pos += rate;
+  }
+  return out;
+}
+
 /**
  * Render the replacement bus for a set of accepted events.
  * @param {Array} events accepted events ({samplePosition, manualOffset, velocity})
@@ -171,16 +234,26 @@ export function renderReplacement(events, layers, length, sampleRate, opts = {})
     if (layer.enabled === false || layer.mute) return;
     if (anySolo && !layer.solo) return;
     const layerGain = dbToGain(layer.gain ?? 0);
+    const rate = Math.pow(2, (layer.tune ?? 0) / 12);
+    const layerPol = layer.phase ? -1 : 1;
+    const attackSamples = ((layer.attack ?? 0) / 1000) * sampleRate;
+    const sustainSamples = ((layer.sustain ?? 1500) / 1000) * sampleRate;
+    const releaseSamples = ((layer.release ?? 450) / 1000) * sampleRate;
+    const totalSamples = attackSamples + sustainSamples + releaseSamples;
     events.forEach((ev, ei) => {
       const mapped = mapDynamics(ev.velocity, dynamics);
-      const amp = velocityCurve(mapped / 127, opts.velCurve ?? 0);
+      const globalAmp = velocityCurve(mapped / 127, opts.velCurve ?? 0);
+      const layerAmp = layerVelocityShape(mapped / 127, layer.dynamics ?? 1, layer.velocity ?? 0);
+      const amp = globalAmp * layerAmp;
       // User-loaded sample overrides the synthesized factory voice.
-      const voice = layer.buffer || getVoice(layer.role, rrByLayer[li][ei], sampleRate);
+      const rawVoice = layer.buffer || getVoice(layer.role, rrByLayer[li][ei], sampleRate);
+      const voice = resampleByRate(rawVoice, rate);
       const start = ev.samplePosition + Math.round(ev.manualOffset || 0) + alignOffset;
       for (let i = 0; i < voice.length; i++) {
         const oi = start + i;
         if (oi < 0 || oi >= length) continue;
-        out[oi] += voice[i] * amp * layerGain * pol * 0.5;
+        const env = envelopeGain(i, attackSamples, sustainSamples, totalSamples);
+        out[oi] += voice[i] * amp * layerGain * pol * layerPol * env * 0.5;
       }
     });
   });

@@ -73,9 +73,9 @@ export function deserialize(json) {
 // v0: pre-release flat mock format {sensitivity, bleed, ghost, replace, ...}.
 function migrateV0(raw) {
   const params = {};
-  if (typeof raw.sensitivity === 'number') params['detect.sensitivity'] = raw.sensitivity / 100;
+  if (typeof raw.sensitivity === 'number') params['detect.thresholdDb'] = -60 * raw.sensitivity / 100;
   if (typeof raw.bleed === 'number') params['detect.bleedReject'] = raw.bleed / 100;
-  if (typeof raw.ghost === 'number') params['detect.ghostNotes'] = raw.ghost / 100;
+  if (typeof raw.ghost === 'number') params['detect.sensitivity'] = raw.ghost / 100;
   if (typeof raw.replace === 'number') params['mix.replace'] = raw.replace / 100;
   if (typeof raw.dynamics === 'number') params['dynamics.amount'] = raw.dynamics / 100;
   return {

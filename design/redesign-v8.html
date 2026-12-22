@@ -1,0 +1,562 @@
+<title>DRUMSHIFT Compact v8</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+  :root{
+    --stage:#05070c; --chassis:#0c1018; --panel:#111826; --well:#080b12; --line:#20293b; --line2:#2a3550;
+    --ink:#eef2fa; --muted:#8b98b3; --dim:#525f78;
+    --accent:#3d9bff; --accent-hi:#8cc6ff; --accent-dim:#1f4f87; --glow:#3d9bff30;
+    --ghost:#3fe0cf; --amber:#f0b45a; --rose:#ff6b6b;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--stage);color:var(--ink);font:14px/1.5 Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+  .stagewrap{padding:30px 16px 8px;display:flex;flex-direction:column;align-items:center;gap:8px}
+  .kicker{font:600 11px Inter;letter-spacing:.22em;color:var(--accent);text-transform:uppercase}
+  h1{font:700 26px/1.2 Inter;letter-spacing:-.01em;margin:0;text-align:center;text-wrap:balance;max-width:680px}
+  .sub{color:var(--muted);max-width:64ch;text-align:center;margin:0 0 6px;font-size:13px}
+
+  .unit{width:1040px;max-width:96vw;border-radius:10px;overflow:hidden;position:relative;
+        background:var(--chassis);box-shadow:0 24px 70px #000c,inset 0 0 0 1px #1c2438;font-size:11px}
+  .titlebar{height:28px;display:flex;align-items:center;justify-content:center;background:var(--well);
+        border-bottom:1px solid var(--line);color:var(--dim);font:600 10px Inter;letter-spacing:.16em}
+  .body{padding:12px;display:grid;grid-template-columns:1fr 220px;grid-template-rows:auto auto auto;gap:10px}
+
+  .toprow{grid-column:1;grid-row:1;display:grid;grid-template-columns:74px 1fr 74px 130px;gap:8px;margin-bottom:10px}
+  .kcell{background:var(--panel);border:1px solid var(--line);border-radius:7px;display:flex;flex-direction:column;
+        align-items:center;justify-content:center;gap:4px;padding:8px 4px}
+  .kcell span{font:600 8.5px Inter;letter-spacing:.08em;color:var(--muted)}
+  .kcell b{font:600 12px Inter;color:var(--accent-hi)}
+  .knob{--a:0deg;--kc:var(--accent);width:38px;height:38px;border-radius:50%;position:relative;cursor:ns-resize;touch-action:none;
+        background:radial-gradient(circle at 38% 30%,#1e2740,#0e1420 68%);border:1px solid var(--line2)}
+  .knob:hover{border-color:var(--accent-dim)}
+  .knob:before{content:"";position:absolute;inset:-4px;border-radius:50%;pointer-events:none;
+        background:conic-gradient(from 225deg,var(--kc) 0 calc((var(--a) + 135deg)*.75),#1a2437 0 75%,transparent 0);
+        -webkit-mask:radial-gradient(transparent 58%,#000 62% 72%,transparent 76%);mask:radial-gradient(transparent 58%,#000 62% 72%,transparent 76%)}
+  .knob i{position:absolute;left:calc(50% - 1px);top:9%;width:2px;height:28%;border-radius:2px;background:var(--kc);pointer-events:none;
+        transform-origin:50% 148%;transform:rotate(var(--a))}
+  .knob.mini{width:26px;height:26px}
+  .knob.small{width:34px;height:34px}
+  .kstack{display:flex;flex-direction:column;gap:8px}
+
+  .scope{position:relative;background:var(--well);border:1px solid var(--line);border-radius:7px;overflow:hidden}
+  .scope canvas{position:absolute;inset:0;width:100%;height:100%}
+  .scope .thresh{position:absolute;left:0;right:0;top:32%;border-top:1px dashed #3d9bff90;z-index:2;cursor:ns-resize}
+  .scope label{position:absolute;left:8px;top:6px;font:600 8px Inter;letter-spacing:.12em;color:var(--dim);z-index:3}
+
+  .freqcell{background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:8px;display:flex;flex-direction:column;gap:6px}
+  .freqcell label{font:600 8.5px Inter;letter-spacing:.1em;color:var(--muted);text-align:center}
+  .freqband{position:relative;height:5px;background:var(--well);border-radius:3px;margin:14px 4px 4px}
+  .freqband .fill{position:absolute;top:0;bottom:0;background:var(--accent-dim);border-radius:3px}
+  .freqband .handle{position:absolute;top:50%;width:13px;height:13px;border-radius:50%;transform:translate(-50%,-50%);cursor:ew-resize;
+        background:radial-gradient(circle at 35% 30%,var(--accent-hi),var(--accent) 70%);box-shadow:0 0 6px var(--glow)}
+  .freqvals{display:flex;justify-content:space-between;font:600 10px Inter;color:var(--accent-hi)}
+  .freqvals small{color:var(--dim);font-size:8px;display:block;font-weight:500}
+
+  .mainrow{grid-column:1;grid-row:2;display:grid;grid-template-columns:46px repeat(8,1fr);gap:6px}
+  .linkcol{display:flex;flex-direction:column;justify-content:center;gap:8px}
+  .linkbtn{height:44px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--muted);
+        font:600 8px Inter;letter-spacing:.04em;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+        cursor:pointer;text-align:center;padding:2px}
+  .linkbtn span{font-size:13px;line-height:1}
+  .linkbtn.on{border-color:var(--accent);color:var(--accent-hi);background:#3d9bff14;box-shadow:0 0 10px var(--glow)}
+
+  .strip{background:var(--panel);border:1px solid var(--line);border-radius:7px;display:flex;flex-direction:column;
+        align-items:center;padding:8px 5px;gap:6px;transition:border-color .15s}
+  .strip.active{border-color:var(--accent-dim)}
+  .strip .ch{font:700 10px Inter;letter-spacing:.04em;color:var(--muted);display:flex;align-items:center;gap:4px}
+  .strip.active .ch{color:var(--accent-hi)}
+  .strip .ch i{width:5px;height:5px;border-radius:50%;background:var(--c);font-style:normal}
+  .pcell{display:flex;flex-direction:column;align-items:center;gap:2px}
+  .pcell span{font:600 6.5px Inter;letter-spacing:.08em;color:var(--dim)}
+  .strip .knob{width:26px;height:26px}
+  .strip .knob.tune{--kc:var(--amber)}
+  .plate{background:var(--well);border:1px solid var(--line);border-radius:4px;padding:1px 4px;font:600 8px Inter;color:var(--accent-hi)}
+  .phasebtn{width:22px;height:18px;border:1px solid var(--line2);border-radius:4px;font-size:11px;color:var(--muted);background:transparent;cursor:pointer}
+  .phasebtn.on{color:#071018;background:linear-gradient(135deg,var(--accent-hi),var(--accent));border-color:transparent}
+  .fadwrap{flex:1;width:100%;display:flex;justify-content:center;min-height:78px}
+  .fad{position:relative;width:20px;height:100%;touch-action:none}
+  .fad:before{content:"";position:absolute;left:calc(50% - 2px);top:2px;bottom:2px;width:4px;background:var(--well);border-radius:2px}
+  .fad b{position:absolute;left:-3px;right:-3px;height:11px;border-radius:5px;cursor:ns-resize;
+        background:linear-gradient(135deg,var(--line2),var(--well));border:1px solid var(--line2)}
+  .fad b:hover{border-color:var(--accent-dim)}
+  .fad b:after{content:"";position:absolute;left:4px;right:4px;top:4px;height:2px;border-radius:1px;background:var(--accent)}
+  .strip .db{font:600 8.5px Inter;color:var(--muted)}
+
+  .boxrow{grid-column:1;grid-row:3;display:grid;grid-template-columns:46px repeat(8,1fr);gap:6px;margin-top:6px}
+  .box{border:1px dashed var(--line2);border-radius:7px;background:var(--panel);cursor:pointer;position:relative;overflow:hidden;
+        display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:6px;min-height:46px;transition:.15s}
+  .box small{font:500 7.5px Inter;color:var(--dim);letter-spacing:.03em;text-align:center}
+  .box b{font:600 9px Inter;color:#c3cee3;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .box.loaded{border-style:solid;background:linear-gradient(180deg,var(--panel),var(--well))}
+  .box.loaded b{color:var(--accent-hi)}
+  .box.dragover{border-color:var(--ghost);background:rgba(63,224,207,.08);box-shadow:0 0 12px rgba(63,224,207,.2)}
+  .box .shapebadge{position:absolute;top:3px;right:3px;width:12px;height:12px;border-radius:3px;background:var(--accent-dim);
+        color:var(--accent-hi);font-size:7px;display:flex;align-items:center;justify-content:center;font-weight:700}
+
+  .browser{grid-column:2;grid-row:1/4;background:var(--panel);border:1px solid var(--line);border-radius:7px;display:flex;flex-direction:column;overflow:hidden;min-height:0}
+  .browser .bhead{padding:8px 9px 6px;border-bottom:1px solid var(--line)}
+  .browser .bhead label{font:600 8.5px Inter;letter-spacing:.14em;color:var(--muted)}
+  .folderpath{margin-top:6px;display:flex;align-items:center;gap:6px;height:26px;border:1px solid var(--line2);border-radius:5px;
+        padding:0 8px;font-size:9.5px;color:var(--accent-hi);background:var(--well);cursor:pointer;white-space:nowrap;overflow:hidden}
+  .folderpath b{color:var(--dim);font-weight:600;margin-left:auto;flex:0 0 auto}
+  .flist{flex:1;overflow:auto;padding:4px}
+  .frow{display:flex;align-items:center;gap:7px;padding:6px 7px;border-radius:5px;color:#c3cee3;font-size:10px;cursor:grab}
+  .frow:hover{background:#3d9bff12}
+  .frow.dragging{opacity:.4}
+  .frow em{font-style:normal;width:14px;height:14px;border:1px solid var(--line2);border-radius:50%;display:grid;place-items:center;font-size:6px;color:var(--muted);flex:0 0 auto}
+  .frow small{margin-left:auto;color:var(--dim);font-size:8px}
+
+  /* ---- transient-shape popup (v8: graph on top, 3+2 horizontal controls) ---- */
+  .shapeveil{position:absolute;inset:0;background:#02040acc;display:none;align-items:center;justify-content:center;z-index:20}
+  .shapeveil.show{display:flex}
+  .shapepop{width:600px;max-width:94%;background:var(--chassis);border:1px solid var(--line2);border-radius:9px;
+        box-shadow:0 18px 50px #000d;overflow:hidden}
+  .shapepop .sphead{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line);background:var(--well)}
+  .shapepop .sphead i{width:7px;height:7px;border-radius:50%;background:var(--c,var(--accent));font-style:normal}
+  .shapepop .sphead b{font:700 11px Inter;letter-spacing:.05em;color:var(--ink);flex:1}
+  .shapepop .sphead small{color:var(--dim);font-size:9px}
+  .spclose{width:20px;height:20px;border-radius:5px;border:1px solid var(--line2);background:transparent;color:var(--muted);cursor:pointer;font-size:11px}
+  .spclose:hover{color:var(--ink);border-color:var(--accent-dim)}
+
+  .spgraphwrap{padding:14px 14px 8px;position:relative}
+  .spgraph{width:100%;height:168px;display:block;background:var(--well);border:1px solid var(--line);border-radius:7px}
+  .splegend{display:flex;justify-content:center;gap:16px;padding:7px 0 2px;font:600 8px Inter;letter-spacing:.06em}
+  .splegend span{display:flex;align-items:center;gap:5px;color:var(--dim);transition:color .15s}
+  .splegend span.hot{color:var(--ink)}
+  .splegend i{width:10px;height:2px;border-radius:1px;display:inline-block}
+
+  .sprow{display:flex;align-items:stretch;justify-content:center;gap:0;padding:12px 16px 6px;border-top:1px solid var(--line)}
+  .spgroup{display:flex;gap:16px}
+  .spdivider{width:1px;background:var(--line);margin:2px 20px}
+  .spctrl{display:flex;flex-direction:column;align-items:center;gap:4px;width:74px}
+  .spctrl .lbl{font:700 8px Inter;letter-spacing:.08em;color:var(--dim)}
+  .spctrl b{font:600 10.5px Inter;color:var(--accent-hi);background:var(--well);border:1px solid var(--line);
+        border-radius:4px;padding:1px 6px;min-width:44px;text-align:center}
+  .spfoot{padding:10px 12px 14px;color:var(--dim);font-size:9px;text-align:center;line-height:1.5}
+
+  /* ===== rationale ===== */
+  .paper{max-width:900px;margin:36px auto 60px;padding:0 20px;display:flex;flex-direction:column;gap:20px}
+  .paper h2{font:700 20px Inter;letter-spacing:-.01em;margin:0}
+  .paper ul{color:var(--muted);font-size:13px;margin:0;padding-left:18px;line-height:1.7}
+  .paper li b{color:var(--accent-hi)}
+  .approve{border:1px solid var(--accent-dim);border-radius:9px;background:#3d9bff0d;padding:14px 16px;color:#c9d6ea;font-size:13px;line-height:1.6}
+  .approve b{color:var(--accent-hi)}
+  .refs{font-size:11px;color:var(--dim);line-height:1.7}
+  .refs a{color:var(--accent-hi);text-decoration:none}
+  @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+
+<div class="stagewrap">
+  <span class="kicker">v8 · redesigned shaping popup</span>
+  <h1>The shaping window now shows what the knobs are doing.</h1>
+  <p class="sub">A/S/R/DYN/VEL are back to horizontal — three on the left (Attack, Sustain, Release), two on the right (Dynamics, Velocity). Above them, a live graph redraws as you turn each knob: the amber curve is the time-domain transient shape, the blue and rose lines are the velocity and dynamics response curves.</p>
+
+  <div class="unit">
+    <div class="titlebar">DRUMSHIFT</div>
+    <div class="body">
+      <div class="toprow">
+        <div class="kstack">
+          <div class="kcell"><div class="knob" data-knob data-target="ingain" data-min="-24" data-max="24" data-val="0" data-unit=" dB" data-signed="1"><i></i></div><span>INPUT</span><b id="ingain">+0 dB</b></div>
+          <div class="kcell"><div class="knob" data-knob data-target="sens" data-min="0" data-max="100" data-val="68"><i></i></div><span>SENS</span><b id="sens">68%</b></div>
+        </div>
+        <div class="scope"><label>LIVE TRANSIENT</label><canvas id="scopec"></canvas><div class="thresh" id="threshline"></div></div>
+        <div class="kstack">
+          <div class="kcell"><div class="knob" data-knob data-target="retrig" data-min="0" data-max="250" data-val="35" data-unit=" ms"><i></i></div><span>RETRIG</span><b id="retrig">35 ms</b></div>
+          <div class="kcell"><div class="knob" data-knob data-target="outgain" data-min="-24" data-max="24" data-val="0" data-unit=" dB" data-signed="1"><i></i></div><span>OUTPUT</span><b id="outgain">+0 dB</b></div>
+        </div>
+        <div class="freqcell">
+          <label>FREQ RANGE</label>
+          <div class="freqband" id="freqband"><div class="fill" id="freqfill"></div><div class="handle" id="freqLo" style="left:22%"></div><div class="handle" id="freqHi" style="left:58%"></div></div>
+          <div class="freqvals"><span id="freqLoVal">62 Hz<small>LOW</small></span><span id="freqHiVal">220 Hz<small>HIGH</small></span></div>
+        </div>
+      </div>
+
+      <div class="mainrow" id="mainrow"></div>
+      <div class="boxrow" id="boxrow"></div>
+
+      <div class="browser">
+        <div class="bhead"><label>SAMPLE BROWSER</label><div class="folderpath" id="folderpath">D:\Samples\Kicks<b>CHANGE ▾</b></div></div>
+        <div class="flist" id="flist"></div>
+      </div>
+    </div>
+
+    <!-- transient shaping popup -->
+    <div class="shapeveil" id="shapeveil">
+      <div class="shapepop">
+        <div class="sphead" id="spheadbar"><i></i><b id="sptitle">CH 1 — TRANSIENT SHAPE</b><small id="spsample">Maple22_Deep_V8</small><button class="spclose" id="spclose">✕</button></div>
+
+        <div class="spgraphwrap">
+          <canvas class="spgraph" id="spgraph"></canvas>
+          <div class="splegend">
+            <span id="leg-shape" class="hot"><i style="background:var(--amber)"></i>TRANSIENT SHAPE</span>
+            <span id="leg-velocity"><i style="background:var(--accent)"></i>VELOCITY CURVE</span>
+            <span id="leg-dynamics"><i style="background:var(--rose)"></i>DYNAMICS CURVE</span>
+          </div>
+        </div>
+
+        <div class="sprow">
+          <div class="spgroup">
+            <div class="spctrl"><div class="knob small" data-shapeknob="attack" data-min="-100" data-max="100" data-val="0"><i></i></div><span class="lbl">ATTACK</span><b id="v-attack">0</b></div>
+            <div class="spctrl"><div class="knob small" data-shapeknob="sustain" data-min="-100" data-max="100" data-val="0"><i></i></div><span class="lbl">SUSTAIN</span><b id="v-sustain">0</b></div>
+            <div class="spctrl"><div class="knob small" data-shapeknob="release" data-min="10" data-max="2000" data-val="450"><i></i></div><span class="lbl">RELEASE</span><b id="v-release">450ms</b></div>
+          </div>
+          <div class="spdivider"></div>
+          <div class="spgroup">
+            <div class="spctrl"><div class="knob small" data-shapeknob="dynamics" data-min="0" data-max="100" data-val="100"><i></i></div><span class="lbl">DYNAMICS</span><b id="v-dynamics">100%</b></div>
+            <div class="spctrl"><div class="knob small" data-shapeknob="velocity" data-min="-100" data-max="100" data-val="0"><i></i></div><span class="lbl">VELOCITY</span><b id="v-velocity">0</b></div>
+          </div>
+        </div>
+        <div class="spfoot">ATTACK / SUSTAIN / RELEASE shape the amber curve (how the sample's own transient behaves over time). DYNAMICS / VELOCITY shape the blue and rose curves (how hit strength maps to output level) — turn one to see its line light up above.</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="paper">
+  <h2>What changed from v7</h2>
+  <ul>
+    <li><b>Controls are horizontal again:</b> ATTACK / SUSTAIN / RELEASE grouped on the left, DYNAMICS / VELOCITY grouped on the right, split by a divider — matching the reference image's compact per-channel control row.</li>
+    <li><b>A live graph now sits above the controls</b>, redrawing in real time: the amber line shows the transient's shape over time (attack ramp → sustain plateau → release decay), the blue line shows the velocity response curve, the rose line shows the dynamics response curve.</li>
+    <li><b>Turning a knob highlights its curve</b> in the graph and legend, dimming the other two, so it's clear which line belongs to which control.</li>
+  </ul>
+  <div class="approve"><b>Try it:</b> double-click a loaded box, then drag ATTACK/SUSTAIN — watch the amber curve's peak and plateau move; drag RELEASE — watch the tail stretch or snap short; drag DYNAMICS or VELOCITY — watch the rose/blue diagonal curves flatten or bow.<br><br>Same JUCE note as before still applies: this graph is illustrative math for the mockup. The real version needs the C++ voice engine to expose (or the plugin to compute from) the same curve shapes so what you see here matches what actually plays.</div>
+</div>
+
+<script>
+  let s = 9; const rnd = () => (s = (s * 9301 + 49297) % 233280) / 233280;
+
+  {
+    const cv = document.getElementById('scopec');
+    const c = cv.getContext('2d');
+    const W = cv.width = cv.offsetWidth * 2, H = cv.height = cv.offsetHeight * 2;
+    s = 9;
+    const hits = [];
+    for (let i = 0; i < 9; i++) hits.push({ x: (i + .5 + rnd() * .3) / 9, a: .3 + rnd() * .7 });
+    c.strokeStyle = '#3a4a68'; c.globalAlpha = .9; c.lineWidth = 1.2;
+    c.beginPath();
+    for (let px = 0; px < W; px += 2) {
+      let amp = .05;
+      for (const b of hits) { const d = px / W - b.x; if (d > 0 && d < .08) amp = Math.max(amp, b.a * .5 * Math.exp(-d * 60)); }
+      const v = amp * (rnd() * 2 - 1) * H * .48;
+      c.moveTo(px, H * .55 - Math.abs(v)); c.lineTo(px, H * .55 + Math.abs(v));
+    }
+    c.stroke(); c.globalAlpha = 1;
+    for (const b of hits) {
+      const x = b.x * W, h = b.a * H * .58;
+      c.strokeStyle = '#5eb1ff'; c.lineWidth = 2;
+      c.shadowColor = '#3d9bff'; c.shadowBlur = 8;
+      c.beginPath(); c.moveTo(x, H * .55 - h); c.lineTo(x, H * .55 + h * .25); c.stroke();
+      c.fillStyle = '#8cc6ff';
+      c.beginPath(); c.arc(x, H * .55 - h, 3.2, 0, 7); c.fill();
+      c.shadowBlur = 0;
+    }
+  }
+
+  (function () {
+    const scope = document.querySelector('.scope');
+    const line = document.getElementById('threshline');
+    let dragging = false;
+    line.addEventListener('pointerdown', (e) => { dragging = true; line.setPointerCapture(e.pointerId); e.preventDefault(); });
+    line.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const r = scope.getBoundingClientRect();
+      line.style.top = Math.min(85, Math.max(8, ((e.clientY - r.top) / r.height) * 100)) + '%';
+    });
+    line.addEventListener('pointerup', () => dragging = false);
+    line.addEventListener('pointercancel', () => dragging = false);
+  })();
+
+  function wireKnob(el, onMove) {
+    const min = parseFloat(el.dataset.min), max = parseFloat(el.dataset.max);
+    let val = parseFloat(el.dataset.val);
+    const plate = document.getElementById(el.dataset.target);
+    const fmt = el.dataset.format;
+    function paint() {
+      el.style.setProperty('--a', (-135 + (val - min) / (max - min) * 270) + 'deg');
+      if (!plate) return;
+      if (fmt === 'tune') { const r = Math.round(val); plate.textContent = (r > 0 ? '+' : '') + r + 'st'; }
+      else if (el.dataset.signed === '1') { const r = Math.round(val); plate.textContent = (r >= 0 ? '+' : '') + r + (el.dataset.unit || ''); }
+      else plate.textContent = Math.round(val) + (el.dataset.unit || '%');
+    }
+    paint();
+    let dragging = false, startY = 0, startVal = 0;
+    el.addEventListener('pointerdown', (e) => { dragging = true; startY = e.clientY; startVal = val; el.setPointerCapture(e.pointerId); e.preventDefault(); e.stopPropagation(); onMove?.(val, true); });
+    el.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const sens = e.shiftKey ? 640 : 160;
+      val = Math.min(max, Math.max(min, startVal + (startY - e.clientY) / sens * (max - min)));
+      paint();
+      if (el.dataset.role === 'tune' && document.getElementById('linkTune').classList.contains('on')) {
+        document.querySelectorAll('[data-role="tune"]').forEach((k) => { if (k !== el) { k.dataset.val = val; k._setVal?.(val); } });
+      }
+      onMove?.(val, true);
+    });
+    el.addEventListener('pointerup', () => { dragging = false; onMove?.(val, false); });
+    el.addEventListener('pointercancel', () => { dragging = false; onMove?.(val, false); });
+    el.addEventListener('wheel', (e) => { e.preventDefault(); val = Math.min(max, Math.max(min, val + (e.deltaY < 0 ? 1 : -1) * (max - min) / 100)); paint(); onMove?.(val, true); });
+    el.addEventListener('dblclick', () => { val = parseFloat(el.dataset.val); paint(); onMove?.(val, false); });
+    el._setVal = (v) => { val = v; paint(); };
+  }
+  document.querySelectorAll('.toprow [data-knob]').forEach((k) => wireKnob(k));
+
+  (function () {
+    const band = document.getElementById('freqband');
+    const lo = document.getElementById('freqLo'), hi = document.getElementById('freqHi');
+    const fill = document.getElementById('freqfill');
+    const loVal = document.getElementById('freqLoVal'), hiVal = document.getElementById('freqHiVal');
+    const toHz = (pct) => Math.round(20 + (pct / 100) * (500 - 20));
+    function paint() {
+      const lp = parseFloat(lo.style.left), hp = parseFloat(hi.style.left);
+      fill.style.left = Math.min(lp, hp) + '%'; fill.style.width = Math.abs(hp - lp) + '%';
+      loVal.innerHTML = toHz(Math.min(lp, hp)) + ' Hz<small>LOW</small>';
+      hiVal.innerHTML = toHz(Math.max(lp, hp)) + ' Hz<small>HIGH</small>';
+    }
+    function makeDraggable(handle) {
+      let dragging = false;
+      handle.addEventListener('pointerdown', (e) => { dragging = true; handle.setPointerCapture(e.pointerId); e.preventDefault(); });
+      handle.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        const r = band.getBoundingClientRect();
+        handle.style.left = Math.min(96, Math.max(2, ((e.clientX - r.left) / r.width) * 100)) + '%';
+        paint();
+      });
+      handle.addEventListener('pointerup', () => dragging = false);
+      handle.addEventListener('pointercancel', () => dragging = false);
+    }
+    makeDraggable(lo); makeDraggable(hi); paint();
+  })();
+
+  const chColors = ['#3d9bff', '#3fe0cf', '#a78bfa', '#f0b45a', '#ff8a65', '#4fd1c5', '#c084fc', '#facc15'];
+  const channels = Array.from({ length: 8 }, (_, i) => ({
+    name: `CH ${i + 1}`, sample: null,
+    shape: { attack: 0, sustain: 0, release: 450, dynamics: 100, velocity: 0 }
+  }));
+  channels[0].sample = 'Maple22_Deep_V8';
+  channels[1].sample = 'BirchCenter_Hard';
+
+  function stripHTML(ch, i) {
+    return `<div class="strip ${ch.sample ? 'active' : ''}" style="--c:${chColors[i]}" data-i="${i}">
+      <div class="ch"><i></i>${ch.name}</div>
+      <div class="pcell"><span>TUNE</span><div class="knob tune" data-knob data-role="tune" data-target="tune${i}" data-format="tune" data-min="-12" data-max="12" data-val="0"><i></i></div><span class="plate" id="tune${i}">0st</span></div>
+      <button class="phasebtn" data-phase="${i}" title="Phase invert">Ø</button>
+      <div class="fadwrap"><div class="fad" data-fader="${i}"><b></b></div></div>
+      <div class="db" id="fdr${i}">${ch.sample ? '0.0 dB' : '−∞ dB'}</div>
+    </div>`;
+  }
+  function boxHTML(ch, i) {
+    const shaped = ch.sample && (ch.shape.attack || ch.shape.sustain || ch.shape.release !== 450 || ch.shape.dynamics !== 100 || ch.shape.velocity);
+    return ch.sample
+      ? `<div class="box loaded" data-i="${i}">${shaped ? '<span class="shapebadge">S</span>' : ''}<b>${ch.sample}</b><small>dbl-click to shape</small></div>`
+      : `<div class="box" data-i="${i}"><small>DROP</small><small>SAMPLE</small></div>`;
+  }
+  function renderChannels() {
+    document.getElementById('mainrow').innerHTML = `<div class="linkcol">
+      <div class="linkbtn" id="linkTune"><span>⇋</span>LINK<br>TUNE</div>
+      <div class="linkbtn" id="linkPhase"><span>Ø⇋</span>LINK<br>PHASE</div>
+    </div>` + channels.map(stripHTML).join('');
+    document.getElementById('boxrow').innerHTML = `<div></div>` + channels.map(boxHTML).join('');
+    wireChannelEvents();
+    document.querySelectorAll('#mainrow [data-knob]').forEach((k) => wireKnob(k));
+    document.querySelectorAll('[data-fader]').forEach(wireFader);
+  }
+
+  function wireFader(el) {
+    const handle = el.querySelector('b');
+    const min = -60, max = 12;
+    let val = 0;
+    const plate = document.getElementById('fdr' + el.dataset.fader);
+    function paint() {
+      handle.style.top = ((1 - (val - min) / (max - min)) * 100) + '%';
+      if (plate) plate.textContent = val <= -59.5 ? '−∞ dB' : (val >= 0 ? '+' : '') + val.toFixed(1) + ' dB';
+    }
+    paint();
+    let dragging = false, startY = 0, startVal = 0, trackH = 0;
+    handle.addEventListener('pointerdown', (e) => { dragging = true; startY = e.clientY; startVal = val; trackH = el.clientHeight || 60; handle.setPointerCapture(e.pointerId); e.preventDefault(); e.stopPropagation(); });
+    handle.addEventListener('pointermove', (e) => { if (!dragging) return; val = Math.min(max, Math.max(min, startVal - (e.clientY - startY) / trackH * (max - min))); paint(); });
+    handle.addEventListener('pointerup', () => dragging = false);
+    handle.addEventListener('pointercancel', () => dragging = false);
+    handle.addEventListener('wheel', (e) => { e.preventDefault(); val = Math.min(max, Math.max(min, val + (e.deltaY < 0 ? 0.5 : -0.5))); paint(); });
+    handle.addEventListener('dblclick', () => { val = 0; paint(); });
+  }
+
+  // ============ transient-shape popup ============
+  const veil = document.getElementById('shapeveil');
+  const spgraph = document.getElementById('spgraph');
+  const sgctx = spgraph.getContext('2d');
+  let activeChannel = -1;
+
+  function fitGraph() {
+    const r = spgraph.getBoundingClientRect();
+    if (r.width < 10 || r.height < 10) return;
+    spgraph.width = Math.round(r.width * 2);
+    spgraph.height = Math.round(r.height * 2);
+  }
+  new ResizeObserver(() => {
+    if (activeChannel < 0) return;
+    fitGraph();
+    drawGraph(channels[activeChannel], null);
+  }).observe(spgraph);
+
+  function setHighlight(which) {
+    ['shape', 'velocity', 'dynamics'].forEach((k) => {
+      document.getElementById('leg-' + k).classList.toggle('hot', k === which || !which);
+    });
+  }
+
+  function drawGraph(ch, highlight) {
+    if (activeChannel < 0) return;
+    const W = spgraph.width, H = spgraph.height;
+    sgctx.clearRect(0, 0, W, H);
+
+    // faint static waveform silhouette for context
+    let rs = 100 + activeChannel * 37;
+    const wrnd = () => (rs = (rs * 9301 + 49297) % 233280) / 233280;
+    sgctx.fillStyle = chColors[activeChannel] + '22';
+    const bars = 64;
+    for (let i = 0; i < bars; i++) {
+      const bx = (i / bars) * W;
+      const bh = Math.exp(-i / bars * 4.2) * wrnd() * H * 0.5 + 2;
+      sgctx.fillRect(bx, H - bh - H * 0.06, W / bars - 1, bh);
+    }
+
+    const { attack, sustain, release, dynamics, velocity } = ch.shape;
+    const baseY = H * 0.92, topPad = H * 0.08;
+    const usable = baseY - topPad;
+
+    // ---- amber: time-domain transient shape ----
+    const attackFrac = 0.14, sustainFrac = 0.24;
+    const peak = Math.min(1, Math.max(0.12, 0.78 + (attack / 100) * 0.34));
+    const sustLevel = Math.min(peak * 0.98, Math.max(peak * 0.08, peak * (0.55 + (sustain / 100) * 0.42)));
+    const decayRate = 6.2 - (release / 2000) * 5.0;
+    sgctx.globalAlpha = highlight && highlight !== 'shape' ? 0.28 : 1;
+    sgctx.strokeStyle = '#f0b45a'; sgctx.lineWidth = highlight === 'shape' ? 3 : 2;
+    sgctx.shadowColor = highlight === 'shape' ? '#f0b45a' : 'transparent'; sgctx.shadowBlur = highlight === 'shape' ? 10 : 0;
+    sgctx.beginPath();
+    for (let px = 0; px <= W; px += 3) {
+      const x = px / W;
+      let y;
+      if (x < attackFrac) y = (x / attackFrac) * peak;
+      else if (x < attackFrac + sustainFrac) y = peak - (peak - sustLevel) * ((x - attackFrac) / sustainFrac);
+      else {
+        const rx = (x - attackFrac - sustainFrac) / (1 - attackFrac - sustainFrac);
+        y = sustLevel * Math.exp(-rx * decayRate);
+      }
+      const py = baseY - y * usable;
+      px === 0 ? sgctx.moveTo(px, py) : sgctx.lineTo(px, py);
+    }
+    sgctx.stroke(); sgctx.shadowBlur = 0; sgctx.globalAlpha = 1;
+
+    // ---- blue: velocity response curve (input 0..1 -> output 0..1) ----
+    const vk = Math.pow(2, velocity / 50);
+    sgctx.globalAlpha = highlight && highlight !== 'velocity' ? 0.25 : 1;
+    sgctx.strokeStyle = '#3d9bff'; sgctx.lineWidth = highlight === 'velocity' ? 3 : 1.6;
+    sgctx.shadowColor = highlight === 'velocity' ? '#3d9bff' : 'transparent'; sgctx.shadowBlur = highlight === 'velocity' ? 10 : 0;
+    sgctx.beginPath();
+    for (let px = 0; px <= W; px += 3) {
+      const x = px / W;
+      const y = Math.pow(x, vk);
+      const py = baseY - y * usable;
+      px === 0 ? sgctx.moveTo(px, py) : sgctx.lineTo(px, py);
+    }
+    sgctx.stroke(); sgctx.shadowBlur = 0; sgctx.globalAlpha = 1;
+
+    // ---- rose: dynamics response curve (pivot compression) ----
+    const amt = dynamics / 100, pivot = 0.5;
+    sgctx.globalAlpha = highlight && highlight !== 'dynamics' ? 0.25 : 1;
+    sgctx.strokeStyle = '#ff6b6b'; sgctx.lineWidth = highlight === 'dynamics' ? 3 : 1.6;
+    sgctx.shadowColor = highlight === 'dynamics' ? '#ff6b6b' : 'transparent'; sgctx.shadowBlur = highlight === 'dynamics' ? 10 : 0;
+    sgctx.beginPath();
+    for (let px = 0; px <= W; px += 3) {
+      const x = px / W;
+      const y = Math.min(1, Math.max(0, pivot + (x - pivot) * amt));
+      const py = baseY - y * usable;
+      px === 0 ? sgctx.moveTo(px, py) : sgctx.lineTo(px, py);
+    }
+    sgctx.stroke(); sgctx.shadowBlur = 0; sgctx.globalAlpha = 1;
+  }
+
+  function openShape(i) {
+    activeChannel = i;
+    const ch = channels[i];
+    document.getElementById('sptitle').textContent = `${ch.name} — TRANSIENT SHAPE`;
+    document.getElementById('spsample').textContent = ch.sample || 'no sample loaded';
+    document.getElementById('spheadbar').style.setProperty('--c', chColors[i]);
+    document.querySelectorAll('[data-shapeknob]').forEach((k) => {
+      const key = k.dataset.shapeknob;
+      k._setVal(ch.shape[key]);
+      paintShapeReadout(key, ch.shape[key]);
+    });
+    veil.classList.add('show');
+    setHighlight(null);
+    fitGraph();
+    drawGraph(ch, null);
+  }
+  function closeShape() {
+    veil.classList.remove('show');
+    if (activeChannel >= 0) renderChannels();
+    activeChannel = -1;
+  }
+  function paintShapeReadout(key, val) {
+    const b = document.getElementById('v-' + key);
+    if (!b) return;
+    if (key === 'release') b.textContent = Math.round(val) + 'ms';
+    else if (key === 'dynamics') b.textContent = Math.round(val) + '%';
+    else b.textContent = Math.round(val);
+  }
+  const shapeGroup = { attack: 'shape', sustain: 'shape', release: 'shape', dynamics: 'dynamics', velocity: 'velocity' };
+  document.querySelectorAll('[data-shapeknob]').forEach((k) => {
+    const key = k.dataset.shapeknob;
+    wireKnob(k, (val, isDragging) => {
+      if (activeChannel < 0) return;
+      channels[activeChannel].shape[key] = val;
+      paintShapeReadout(key, val);
+      const hi = isDragging ? shapeGroup[key] : null;
+      setHighlight(hi);
+      drawGraph(channels[activeChannel], hi);
+    });
+  });
+  document.getElementById('spclose').onclick = closeShape;
+  veil.addEventListener('click', (e) => { if (e.target === veil) closeShape(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && veil.classList.contains('show')) closeShape(); });
+
+  function wireChannelEvents() {
+    document.getElementById('linkTune').onclick = (e) => e.currentTarget.classList.toggle('on');
+    document.getElementById('linkPhase').onclick = (e) => e.currentTarget.classList.toggle('on');
+    document.querySelectorAll('[data-phase]').forEach((btn) => {
+      btn.onclick = () => {
+        const turningOn = !btn.classList.contains('on');
+        if (document.getElementById('linkPhase').classList.contains('on')) {
+          document.querySelectorAll('[data-phase]').forEach((b) => b.classList.toggle('on', turningOn));
+        } else {
+          btn.classList.toggle('on');
+        }
+      };
+    });
+    document.getElementById('boxrow').querySelectorAll('.box').forEach((box) => {
+      box.ondragover = (e) => { e.preventDefault(); box.classList.add('dragover'); };
+      box.ondragleave = () => box.classList.remove('dragover');
+      box.ondrop = (e) => {
+        e.preventDefault(); box.classList.remove('dragover');
+        const name = e.dataTransfer.getData('text/plain');
+        if (name) { channels[+box.dataset.i].sample = name.replace(/\.\w+$/, ''); renderChannels(); }
+      };
+      box.ondblclick = () => { if (channels[+box.dataset.i].sample) openShape(+box.dataset.i); };
+    });
+  }
+  renderChannels();
+
+  const files = [
+    ['Maple22_Deep_V8.wav', '0.42s'], ['Maple22_Tight_V3.wav', '0.31s'],
+    ['BirchCenter_Hard.wav', '0.38s'], ['BrassRing_Open.wav', '0.55s'],
+    ['FeltBeater_24.wav', '0.47s'], ['StudioB_Far_02.wav', '0.61s'],
+    ['DryRoom_Kick.wav', '0.52s'], ['SubBloom_55.wav', '0.66s'],
+    ['TightSnap_V2.wav', '0.29s'], ['DeepShell_M80.wav', '0.44s'],
+    ['ChiliKick_Full.wav', '0.39s'], ['ChiliSnare_Z1.wav', '0.33s']
+  ];
+  const flist = document.getElementById('flist');
+  flist.innerHTML = files.map((f) => `<div class="frow" draggable="true" data-f="${f[0]}"><em>▶</em>${f[0]}<small>${f[1]}</small></div>`).join('');
+  flist.querySelectorAll('.frow').forEach((r) => {
+    r.ondragstart = (e) => { e.dataTransfer.setData('text/plain', r.dataset.f); r.classList.add('dragging'); };
+    r.ondragend = () => r.classList.remove('dragging');
+  });
+  document.getElementById('folderpath').onclick = () => alert('In the real app this opens your OS folder picker (already built natively).');
+</script>

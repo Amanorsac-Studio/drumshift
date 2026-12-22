@@ -1,9 +1,17 @@
 # DRUMSHIFT native plugin build (Claude-owned root build per spec §0.2).
 cmake_minimum_required(VERSION 3.22)
+
+# macOS: universal (Apple Silicon + Intel) builds, macOS 11 or later. Must be
+# set before project().
+if(APPLE)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
+    set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
+endif()
+
 if(POLICY CMP0205)
     cmake_policy(SET CMP0205 NEW)
 endif()
-project(DRUMSHIFT VERSION 0.2.0 LANGUAGES C CXX)
+project(DRUMSHIFT VERSION 0.2.3 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,7 +20,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # whose name includes Microsoft.Web.WebView2, while NuGet's normal cache uses
 # package-name/version nesting. Build a stable view of the installed package so
 # clean configurations remain reproducible without a machine-specific copy.
-if(NOT DEFINED JUCE_WEBVIEW2_PACKAGE_LOCATION)
+if(WIN32 AND NOT DEFINED JUCE_WEBVIEW2_PACKAGE_LOCATION)
     file(GLOB WEBVIEW2_VERSIONS
         "$ENV{USERPROFILE}/.nuget/packages/microsoft.web.webview2/*")
     if(NOT WEBVIEW2_VERSIONS)
@@ -30,7 +38,17 @@ endif()
 
 # JUCE checkout location (JUCE 9 at C:/JUCE; override with -DJUCE_DIR=...).
 if(NOT DEFINED JUCE_DIR)
-    set(JUCE_DIR "C:/JUCE")
+    if(DEFINED ENV{JUCE_DIR})
+        set(JUCE_DIR "$ENV{JUCE_DIR}")
+    else()
+        set(JUCE_DIR "C:/JUCE")
+    endif()
+endif()
+
+# Windows: VST3 + Standalone. macOS adds an Audio Unit for Logic/GarageBand.
+set(DRUMSHIFT_FORMATS VST3 Standalone)
+if(APPLE)
+    list(APPEND DRUMSHIFT_FORMATS AU)
 endif()
 add_subdirectory(${JUCE_DIR} ${CMAKE_BINARY_DIR}/juce EXCLUDE_FROM_ALL)
 
@@ -40,7 +58,9 @@ juce_add_plugin(DrumshiftPlugin
     BUNDLE_ID com.amanorsac.drumshift
     PLUGIN_MANUFACTURER_CODE Amnr
     PLUGIN_CODE Dsft
-    FORMATS VST3 Standalone
+    FORMATS ${DRUMSHIFT_FORMATS}
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "DRUMSHIFT listens to your audio input to detect drum hits."
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT TRUE
@@ -84,6 +104,14 @@ target_link_libraries(DrumshiftPlugin PRIVATE
 
 # Engine unit test — plain C++, no JUCE dependency (Tests/Engine, Claude-owned).
 enable_testing()
-add_executable(detector_test Tests/Engine/detector_test.cpp)
+add_executable(detector_test tests/Engine/detector_test.cpp)
 target_include_directories(detector_test PRIVATE Source)
 add_test(NAME detector_test COMMAND detector_test)
+
+# Processor test: the real AudioProcessor driven like a host (file -> slot ->
+# processBlock -> audible sample). Links the plugin's shared code.
+add_executable(processor_test tests/Plugin/processor_test.cpp)
+target_include_directories(processor_test PRIVATE Source $<TARGET_PROPERTY:DrumshiftPlugin,INCLUDE_DIRECTORIES>)
+target_compile_definitions(processor_test PRIVATE $<TARGET_PROPERTY:DrumshiftPlugin,COMPILE_DEFINITIONS>)
+target_link_libraries(processor_test PRIVATE DrumshiftPlugin)
+add_test(NAME processor_test COMMAND processor_test)

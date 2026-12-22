@@ -42,13 +42,17 @@ export class EngineBridge {
     this.warnings = [...this.warnings.filter((w) => w !== msg), msg].slice(-4);
   }
 
+  // The offline reference detector (detector.js) predates the realtime one
+  // and takes a 0..1 decision boundary instead of a dB gate. Map the public
+  // controls onto it so the preview behaves in the same direction as the
+  // plugin: a lower threshold in dB means a more permissive boundary.
   _detectSettings() {
     const p = this.state.parameters;
     return {
       profile: this.state.detector.profile,
-      sensitivity: p['detect.sensitivity'],
+      sensitivity: Math.min(1, Math.max(0, -p['detect.thresholdDb'] / 60)),
       bleedReject: p['detect.bleedReject'],
-      ghostNotes: p['detect.ghostNotes'],
+      ghostNotes: p['detect.sensitivity'],
       mode: p['detect.mode']
     };
   }
@@ -96,9 +100,17 @@ export class EngineBridge {
     return Math.abs(ev.frequency - f.hz) <= f.width / 2;
   }
 
+  _inRange(ev) {
+    const p = this.state.parameters;
+    const lo = p['detect.lowCut'], hi = p['detect.highCut'];
+    if (lo <= 21 && hi >= 19999) return true;   // fully open = bypass
+    if (ev.frequency == null) return true;
+    return ev.frequency >= lo && ev.frequency <= hi;
+  }
+
   getSnapshot() {
     const events = this.state.events.map((e) => ({
-      ...e, position: effectivePosition(e), inBand: this._inBand(e)
+      ...e, position: effectivePosition(e), inBand: this._inBand(e) && this._inRange(e)
     }));
     return Object.freeze({
       snapshotVersion: SNAPSHOT_VERSION,
@@ -120,6 +132,7 @@ export class EngineBridge {
       alignment: { ...this.alignment },
       shape: JSON.parse(JSON.stringify(this.state.shape)),
       focus: { ...this.state.focus },
+      range: { lo: this.state.parameters['detect.lowCut'], hi: this.state.parameters['detect.highCut'] },
       layers: this.layers.map((l) => ({ ...l, buffer: undefined, hasUserSample: !!l.buffer })),
       userLibrary: this.userLibrary.map((s) => ({
         id: s.id, name: s.name, frequency: s.frequency,
@@ -127,7 +140,8 @@ export class EngineBridge {
       })),
       warnings: [...this.warnings],
       canUndo: this.undoStack.canUndo,
-      canRedo: this.undoStack.canRedo
+      canRedo: this.undoStack.canRedo,
+      presets: this.listPresets()
     });
   }
 
@@ -173,10 +187,10 @@ export class EngineBridge {
     if (id.startsWith('detect.')) this._runDetection();
     if (id.startsWith('align.')) this._updateAlignment();
     if (id.startsWith('layer')) {
-      const m = id.match(/^layer(\d)\.(enabled|solo|mute|gain)$/);
+      const m = id.match(/^layer(\d)\.(enabled|solo|mute|gain|tune|phase|attack|sustain|release|dynamics|velocity)$/);
       if (m) {
         const layer = this.layers[+m[1] - 1];
-        if (layer) layer[m[2] === 'enabled' ? 'enabled' : m[2]] = clamped;
+        if (layer) layer[m[2]] = clamped;
       }
     }
     this._emit();
@@ -196,9 +210,9 @@ export class EngineBridge {
     const r = learnSource(this.audio.samples, this.audio.sampleRate, { profile: this.state.detector.profile });
     if (!r.ok) return { status: 'error', reason: r.reason, message: r.message };
     this._checkpoint('Learn Source'); // one undoable action
-    this.state.parameters['detect.sensitivity'] = r.proposal.sensitivity;
+    this.state.parameters['detect.thresholdDb'] = clampParam('detect.thresholdDb', -60 * r.proposal.sensitivity);
     this.state.parameters['detect.bleedReject'] = r.proposal.bleedReject;
-    this.state.parameters['detect.ghostNotes'] = r.proposal.ghostNotes;
+    this.state.parameters['detect.sensitivity'] = r.proposal.ghostNotes;
     this.state.detector.fingerprint = r.fingerprint;
     this._runDetection();
     this._emit();
@@ -296,7 +310,7 @@ export class EngineBridge {
   _renderEvents() {
     // Frequency focus gates playback and export the same way (spec: every
     // trigger decision is visible/editable; out-of-band hits do not sound).
-    return acceptedEvents(this.state.events).filter((e) => this._inBand(e));
+    return acceptedEvents(this.state.events).filter((e) => this._inBand(e) && this._inRange(e));
   }
 
   renderReplacementBus() {
@@ -355,6 +369,19 @@ export class EngineBridge {
     if (width != null) f.width = Math.min(400, Math.max(4, Math.round(width)));
     this._emit();
     return { status: 'ok', focus: { ...f } };
+  }
+
+  // Detection range (low cut / high cut in Hz). Keeps a third of an octave
+  // open so the two cuts can never cross.
+  setDetectRange({ lo, hi }) {
+    const p = this.state.parameters;
+    let l = lo != null ? clampParam('detect.lowCut', lo) : p['detect.lowCut'];
+    let h = hi != null ? clampParam('detect.highCut', hi) : p['detect.highCut'];
+    if (h < l * 1.26) { if (lo != null && hi == null) l = h / 1.26; else h = l * 1.26; }
+    p['detect.lowCut'] = clampParam('detect.lowCut', l);
+    p['detect.highCut'] = clampParam('detect.highCut', h);
+    this._emit();
+    return { status: 'ok', range: { lo: p['detect.lowCut'], hi: p['detect.highCut'] } };
   }
 
   addUserSample(name, samples, sampleRate) {
@@ -455,5 +482,59 @@ export class EngineBridge {
     if (this.audio) this._runDetection();
     this._emit();
     return { status: 'ok' };
+  }
+
+  // --- Presets (offline fallback: named localStorage snapshots) ------------
+  // The native/live bridge saves these as real files under
+  // Documents/Amanorsac Studio/DRUMSHIFT/Presets/; this preview shell has no
+  // filesystem access, so it keeps the same named-snapshot idea in
+  // localStorage instead, under its own key so it never collides with the
+  // regular session-restore state.
+
+  _presetIndexKey() { return 'drumshift.presets.index'; }
+  _presetKey(name) { return `drumshift.preset.${name}`; }
+
+  listPresets() {
+    try {
+      const idx = JSON.parse(localStorage.getItem(this._presetIndexKey()) || '[]');
+      return idx.map((name) => ({ name, path: name }));
+    } catch { return []; }
+  }
+
+  savePreset(name) {
+    const trimmed = String(name || '').trim();
+    if (!trimmed) return { status: 'error', reason: 'empty-name' };
+    try {
+      localStorage.setItem(this._presetKey(trimmed), serialize(this.state));
+      const idx = this.listPresets().map((p) => p.name).filter((n) => n !== trimmed);
+      idx.push(trimmed);
+      localStorage.setItem(this._presetIndexKey(), JSON.stringify(idx));
+      this._emit();
+      return { status: 'ok', name: trimmed };
+    } catch {
+      return { status: 'error', reason: 'storage-unavailable' };
+    }
+  }
+
+  loadPreset(name) {
+    try {
+      const json = localStorage.getItem(this._presetKey(name));
+      if (!json) return { status: 'error', reason: 'not-found' };
+      return this.loadState(json);
+    } catch {
+      return { status: 'error', reason: 'storage-unavailable' };
+    }
+  }
+
+  deletePreset(name) {
+    try {
+      localStorage.removeItem(this._presetKey(name));
+      const idx = this.listPresets().map((p) => p.name).filter((n) => n !== name);
+      localStorage.setItem(this._presetIndexKey(), JSON.stringify(idx));
+      this._emit();
+      return { status: 'ok' };
+    } catch {
+      return { status: 'error', reason: 'storage-unavailable' };
+    }
   }
 }

@@ -1,470 +1,766 @@
-// DRUMSHIFT editor UI bound to the production EngineBridge (spec §0.4).
-// The UI reads immutable snapshots and dispatches commands; parameter ranges
-// and defaults come from the ParameterCatalog, never from UI literals.
-// Ships empty: load your own audio (drop a file anywhere or click LOAD AUDIO)
-// and your own replacement samples (ADD SAMPLE FOLDER in the rack).
+// DRUMSHIFT — compact 8-channel drum trigger. One page.
+//
+// Layout: a live level scope with the trigger controls around it, 8 channel
+// strips (tune / phase / gain) with a sample slot under each, and a sample
+// browser on the right. The page is a persistent shell: the control surface
+// re-renders only when something it shows actually changes, the browser and
+// the toast are long-lived DOM that is patched in place, and the scope paints
+// itself from the audio feed. Every user-provided string (file, folder and
+// preset names) is written with textContent, never parsed as HTML.
 
 import { EngineBridge } from './engine/bridge.js';
-import { generateSnareTake } from './engine/fixtures.js';
-import { getVoice } from './engine/sampler.js';
 import { decodeWav } from './engine/wav.js';
-import { PARAMETERS } from './engine/params.js';
 import { isNativeHost, createLiveBridge } from './native.js';
+import { isElectronHost, attachFolderBrowsing } from './electron.js';
 
-// Inside the JUCE plugin editor the same UI runs against the realtime engine
-// through the live bridge; standalone/browser use the offline EngineBridge.
-let liveRenderQueued = false;
 let lastInteraction = 0;
 let gestureActive = false;
 const markInteraction = () => { lastInteraction = Date.now(); };
-const interactionBusy = () => {
-  if (gestureActive || Date.now() - lastInteraction < 700) return true;
-  const el = document.activeElement;
-  return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA');
-};
+const interactionBusy = () => gestureActive || Date.now() - lastInteraction < 500;
+let liveRenderQueued = false;
+// Host-driven changes (automation, preset recall, a slot loading) re-render
+// the control surface, but never in the middle of a gesture.
 const scheduleLiveRender = () => {
   if (liveRenderQueued) return;
   liveRenderQueued = true;
   const attempt = () => {
-    // Never replace the DOM mid-gesture: a re-render destroys the element the
-    // user is dragging or typing into. Retry once the hands are off.
-    if (interactionBusy()) { setTimeout(attempt, 250); return; }
+    if (interactionBusy()) { setTimeout(attempt, 150); return; }
     liveRenderQueued = false;
     render();
   };
-  setTimeout(attempt, 90); // ~11 fps refresh when idle
+  setTimeout(attempt, 60);
 };
 const bridge = isNativeHost() ? createLiveBridge(scheduleLiveRender, (msg) => setToast(msg)) : new EngineBridge();
+if (!bridge.isLive && isElectronHost()) attachFolderBrowsing(bridge, scheduleLiveRender);
 const app = document.querySelector('#app');
 const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
+const el = (tag, cls, text) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+};
 
-// UI-owned preferences (UiPreferences contract — separate from engine state).
-const focusDefaults = { focusHz:62, focusWidth:24 }; // engine defaults, mirrored in state.js
 const ui = {
-  tab: 'DETECT', selected: null, drawer: false, toast: '', playing: false,
-  zoom: 1, scroll: 0, auditionMode: 'blend',
-  browserOpen: true, selectedLayer: 0, sampleQuery: '', focusListen: false,
-  cleanup: { minVelocity: 1, minSpacingMs: 0, quantize: 0, gridMs: 125, noteLengthMs: 80, includeGhosts: true },
-  filename: ''
+  selectedLayer: 0, linkTune: false, linkPhase: false, shapeChannel: -1, shapeHighlight: null,
+  settingsOpen: false, presetsOpen: false,
+  query: '', browserSel: null, autoAudition: true
 };
 
-// Knob key → host parameter binding (IDs from Appendix B via the catalog).
-const KNOB_PARAMS = {
-  sensitivity: { id: 'detect.sensitivity', scale: 100, unit: '%' },
-  bleed: { id: 'detect.bleedReject', scale: 100, unit: '%' },
-  ghost: { id: 'detect.ghostNotes', scale: 100, unit: '%' },
-  dynamics: { id: 'dynamics.amount', scale: 100, unit: '%' },
-  replace: { id: 'mix.replace', scale: 100, unit: '%' },
-  offset: { id: 'align.offset', scale: 1, unit: ' ms' }
+// --- Level scale shared by the scope and the threshold line -----------------
+// The scope is drawn in dB (-60..0 dBFS, mirrored around the centre line) so
+// quiet hits are visible and the THRESHOLD line sits exactly where the gate
+// is: a peak that reaches the line can trigger, one that does not cannot.
+
+const DB_FLOOR = -60;
+const SCOPE_HALF = 0.46;                      // half-height of 0 dBFS, as a fraction of the scope
+const ampToNorm = (a) => clamp((20 * Math.log10(Math.max(a, 1e-6)) - DB_FLOOR) / -DB_FLOOR, 0, 1);
+const dbToNorm = (db) => clamp((db - DB_FLOOR) / -DB_FLOOR, 0, 1);
+const threshToTop = (db) => 50 - dbToNorm(db) * SCOPE_HALF * 100;
+const topToThresh = (topPct) => clamp(DB_FLOOR + ((50 - topPct) / (SCOPE_HALF * 100)) * -DB_FLOOR, DB_FLOOR, 0);
+
+// --- Top-row knobs -----------------------------------------------------------
+
+const KNOB_DEFS = {
+  input: { id: 'input.gain', min: -12, max: 12, unit: ' dB', signed: true, def: 0, tip: 'Trim into the detector. Does not change what you hear.' },
+  threshold: { id: 'detect.thresholdDb', min: -60, max: 0, unit: ' dB', round: true, def: -36, tip: 'Level a hit must reach to trigger. Same as the line on the scope.' },
+  sens: { id: 'detect.sensitivity', min: 0, max: 100, scale: 100, unit: '%', def: 50, tip: 'How readily a new hit is accepted over one still ringing: flams, rolls, ghost notes.' },
+  retrig: { id: 'detect.retrigger', min: 0, max: 250, unit: ' ms', round: true, def: 35, tip: 'Minimum time between two triggers.' },
+  mix: { id: 'mix.replace', min: 0, max: 100, scale: 100, unit: '%', def: 100, tip: '0% = original drum only, 100% = replacement only.' },
+  output: { id: 'output.gain', min: -24, max: 12, unit: ' dB', signed: true, def: 0, tip: 'Output level.' }
 };
 
-// SHAPE knob bindings → bridge.setShape paths.
-const SHAPE_KNOBS = {
-  'transient.attack': { min: -100, max: 100, unit: '%', step: 2 },
-  'transient.sustain': { min: -100, max: 100, unit: '%', step: 2 },
-  'tone.tilt': { min: -100, max: 100, unit: '%', step: 2 },
-  'tone.body': { min: 0, max: 100, unit: '%', step: 2 },
-  'tone.air': { min: 0, max: 100, unit: '%', step: 2 },
-  'saturation.drive': { min: 0, max: 100, unit: '%', step: 2 },
-  'saturation.mix': { min: 0, max: 100, unit: '%', step: 2 },
-  'filter.hp': { min: 20, max: 2000, unit: ' Hz', step: 20 },
-  'filter.lp': { min: 200, max: 20000, unit: ' Hz', step: 200 },
-  'output.original': { min: -24, max: 12, unit: ' dB', step: 0.5 },
-  'output.replacement': { min: -24, max: 12, unit: ' dB', step: 0.5 }
-};
-const shapeValue = (snap, path) => {
-  const [m, k] = path.split('.');
-  return snap.shape[m][k];
-};
-
-function frequencyMatch(ev) { return ev.inBand !== false; }
-
-// --- Audio playback (message thread; engine renders offline) ---------------
-
-let audioCtx = null, playingSource = null, playStart = 0, playDur = 0, rafId = 0, playTimer = 0;
-
-function ctx() { audioCtx = audioCtx || new AudioContext(); return audioCtx; }
-
-function playBuffer(samples, sampleRate, onended) {
-  const c = ctx();
-  const buf = c.createBuffer(1, samples.length, sampleRate);
-  buf.copyToChannel(samples, 0);
-  const src = c.createBufferSource();
-  src.buffer = buf; src.connect(c.destination);
-  if (onended) src.onended = onended;
-  src.start();
-  return src;
+function fmtKnob(cfg, v) {
+  const r = cfg.round || cfg.scale ? Math.round(v) : Number(v.toFixed(1));
+  return `${cfg.signed && r >= 0 ? '+' : ''}${r}${cfg.unit}`;
 }
 
-function stopAudition() {
-  if (playingSource) { try { playingSource.stop(); } catch { /* stopped */ } playingSource = null; }
-  cancelAnimationFrame(rafId);
-  clearInterval(playTimer);
-  ui.playing = false;
-}
-
-function startAudition() {
-  const snap = bridge.getSnapshot();
-  if (!snap.hasAudio) { setToast('Load audio first'); return; }
-  if (bridge.isLive) { setToast('The plugin plays through your DAW — press play there'); return; }
-  const mix = bridge.renderMix(ui.auditionMode);
-  if (!mix) return;
-  const src = playBuffer(mix, snap.audio.sampleRate, () => {
-    if (playingSource === src) { stopAudition(); render(); }
-  });
-  playingSource = src;
-  playStart = ctx().currentTime;
-  playDur = mix.length / snap.audio.sampleRate;
-  ui.playing = true;
-  // rAF for smooth motion plus a low-rate interval fallback so the playhead
-  // keeps tracking when the window is occluded and rAF is throttled.
-  clearInterval(playTimer);
-  playTimer = setInterval(updatePlayhead, 100);
-  animatePlayhead();
-}
-
-function updatePlayhead() {
-  const el = document.querySelector('.playhead');
-  if (!el || !ui.playing || !audioCtx) return;
-  const snap = bridge.getSnapshot();
-  if (!snap.hasAudio) return;
-  const t = (audioCtx.currentTime - playStart) / playDur;
-  const { start, width } = visibleRange(snap);
-  const pos = t * snap.audio.length;
-  el.style.left = `${clamp(((pos - start) / width) * 100, 0, 100)}%`;
-}
-
-function animatePlayhead() {
-  updatePlayhead();
-  if (ui.playing) rafId = requestAnimationFrame(animatePlayhead);
-}
-
-// --- Waveform helpers ------------------------------------------------------
-
-function visibleRange(snap) {
-  const len = snap.audio.length;
-  const width = len / ui.zoom;
-  const start = clamp(ui.scroll, 0, 1) * (len - width);
-  return { start, width, end: start + width };
-}
-
-function pathFromTiles(tiles, mid = 50) {
-  const cols = tiles.length / 2;
-  let d = '';
-  for (let c = 0; c < cols; c++) {
-    const x = (c / (cols - 1)) * 100;
-    d += `M ${x.toFixed(2)} ${(mid - tiles[c * 2 + 1] * 48).toFixed(2)} L ${x.toFixed(2)} ${(mid - tiles[c * 2] * 48).toFixed(2)} `;
-  }
-  return d;
-}
-
-function tilesFromArray(arr, columns) {
-  const per = Math.max(1, arr.length / columns);
-  const tiles = new Float32Array(columns * 2);
-  let peak = 1e-9;
-  for (let i = 0; i < arr.length; i++) peak = Math.max(peak, Math.abs(arr[i]));
-  for (let c = 0; c < columns; c++) {
-    let mn = 0, mx = 0;
-    const a = Math.floor(c * per), b = Math.min(arr.length, Math.floor((c + 1) * per));
-    for (let i = a; i < b; i++) { const v = arr[i] / peak; if (v < mn) mn = v; if (v > mx) mx = v; }
-    tiles[c * 2] = mn; tiles[c * 2 + 1] = mx;
-  }
-  return tiles;
-}
-
-const waveEl = (d, color) => `<svg class="wave" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="${d}" fill="none" stroke="${color}" vector-effect="non-scaling-stroke"/></svg>`;
-
-function audioWaveSvg(snap, columns = 260, color = '#697078') {
-  const { start, end } = visibleRange(snap);
-  const tiles = bridge.getWaveformTiles(columns, start, end);
-  return tiles ? waveEl(pathFromTiles(tiles), color) : '';
-}
-
-function arrayWaveSvg(arr, color, columns = 70) {
-  if (!arr || !arr.length) return '';
-  return waveEl(pathFromTiles(tilesFromArray(arr, columns)), color);
-}
-
-function laneSvg(lane, color, snap) {
-  if (!lane || !lane.length) return '';
-  const hop = snap.lanes.hop || 64;
-  const { start, end } = visibleRange(snap);
-  const f0 = clamp(Math.floor(start / hop), 0, lane.length - 1);
-  const f1 = clamp(Math.ceil(end / hop), f0 + 1, lane.length);
-  const n = Math.min(f1 - f0, 240);
-  const step = (f1 - f0) / n;
-  let d = '';
-  for (let i = 0; i < n; i++) {
-    const v = lane[Math.floor(f0 + i * step)];
-    d += `${i ? 'L' : 'M'} ${(i / (n - 1)) * 100} ${(29 - v * 27).toFixed(2)} `;
-  }
-  return `<svg viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true"><path d="${d}" fill="none" stroke="${color}" vector-effect="non-scaling-stroke"/></svg>`;
-}
-
-let repCache = { revision: -1, data: null };
-function replacementBus() {
-  const snap = bridge.getSnapshot();
-  if (!snap.hasAudio) return null;
-  if (repCache.revision !== snap.revision) {
-    repCache = { revision: snap.revision, data: bridge.renderReplacementBus() };
-  }
-  return repCache.data;
-}
-
-// --- Components ------------------------------------------------------------
-
-function icon(name) {
-  const m = { gear: '⚙', undo: '↶', redo: '↷', plus: '＋', swap: '⇄', play: '▶', pause: 'Ⅱ', menu: '☰', close: '×', search: '⌕', export: '⇧' };
-  return `<span aria-hidden="true">${m[name] || name}</span>`;
-}
-
-function knob(label, key, size = 'lg') {
-  const kp = KNOB_PARAMS[key];
-  const snap = bridge.getSnapshot();
-  const p = PARAMETERS.find((x) => x.id === kp.id);
-  const value = snap.parameters[kp.id] * kp.scale;
-  const min = p.min * kp.scale, max = p.max * kp.scale;
-  const angle = -135 + ((value - min) / (max - min)) * 270;
-  const shown = kp.scale === 100 ? Math.round(value) : value.toFixed(1);
-  return `<div class="knob-row"><div class="knob ${size}" role="slider" tabindex="0" data-knob="${key}" aria-label="${label}" aria-valuemin="${min}" aria-valuemax="${max}" aria-valuenow="${shown}" style="--angle:${angle}deg"><i></i></div><div class="knob-copy"><span>${label}</span><strong>${shown}${kp.unit}</strong></div></div>`;
-}
-
-function shapeKnob(label, path, size = 'md') {
-  const cfg = SHAPE_KNOBS[path];
-  const snap = bridge.getSnapshot();
-  const value = shapeValue(snap, path);
+function knobHTML(key, label, snap) {
+  const cfg = KNOB_DEFS[key];
+  const value = (snap.parameters[cfg.id] ?? cfg.def / (cfg.scale || 1)) * (cfg.scale || 1);
   const angle = -135 + ((value - cfg.min) / (cfg.max - cfg.min)) * 270;
-  const shown = cfg.unit === ' dB' ? value.toFixed(1) : Math.round(value);
-  return `<div class="knob-row"><div class="knob ${size}" role="slider" tabindex="0" data-shape="${path}" aria-label="${label}" aria-valuemin="${cfg.min}" aria-valuemax="${cfg.max}" aria-valuenow="${shown}" style="--angle:${angle}deg"><i></i></div><div class="knob-copy"><span>${label}</span><strong>${shown}${cfg.unit}</strong></div></div>`;
+  return `<div class="kcell" title="${cfg.tip}"><div class="knob" role="slider" tabindex="0" data-knob="${key}" aria-label="${label}" aria-valuemin="${cfg.min}" aria-valuemax="${cfg.max}" aria-valuenow="${Math.round(value)}" style="--a:${angle}deg"><i></i></div><span>${label}</span><b>${fmtKnob(cfg, value)}</b></div>`;
 }
 
-function header() {
+// --- Live scope ---------------------------------------------------------------
+
+function scopeState() {
+  if (bridge.getScopeState) return bridge.getScopeState();
   const snap = bridge.getSnapshot();
-  const presetLabel = bridge.isLive
-    ? (snap.hasAudio ? 'LIVE INPUT · ON AIR' : 'LIVE INPUT · WAITING')
-    : snap.hasAudio ? snap.audio.name.toUpperCase().slice(0, 22) : 'LOAD AUDIO';
-  const outPct = bridge.isLive
-    ? clamp(Math.round((snap.outLevel ?? 0) * 100), 2, 100)
-    : ui.playing ? 72 : snap.hasAudio ? 14 : 4;
-  return `<header><button class="brand" data-tab="DETECT" aria-label="DRUMSHIFT home">DRUM<span>SHIFT</span></button><button class="preset" data-action="load-audio" title="${bridge.isLive ? 'Plugin listens to the track input' : 'Load source audio'}">${presetLabel} <b>⌄</b></button><nav aria-label="Workspaces">${['DETECT', 'SHAPE', 'EXPORT'].map((t) => `<button data-tab="${t}" class="${ui.tab === t ? 'active' : ''}">${t}</button>`).join('')}</nav><div class="header-tools"><button data-action="ab" disabled title="A/B snapshots arrive with host integration">A/B</button><button data-action="undo" title="Undo" ${snap.canUndo ? '' : 'disabled'}>${icon('undo')}</button><button data-action="redo" title="Redo" ${snap.canRedo ? '' : 'disabled'}>${icon('redo')}</button><button data-action="settings" title="Audio settings">${icon('gear')}</button><div class="out"><span>OUT</span><i><b style="width:${outPct}%"></b></i></div><button class="power ${snap.parameters['global.bypass'] ? '' : 'active'}" aria-label="Bypass" aria-pressed="${snap.parameters['global.bypass']}" data-action="bypass">◉</button></div></header>`;
+  return { hasAudio: snap.hasAudio, length: snap.audio?.length || 1, events: snap.events, lastHitAt: 0, hitCount: snap.events.length, outLevel: 0 };
 }
 
-function leftRail() {
-  const snap = bridge.getSnapshot();
-  const mode = snap.parameters['detect.mode'];
-  const f = snap.focus;
-  return `<aside class="left-rail panel"><label>SOURCE</label><button class="select" data-action="profile">${snap.profile.toUpperCase()}<b>⌄</b></button><button class="learn" data-action="learn"><span>◎</span> LEARN SOURCE<small>LISTEN & CALIBRATE</small></button><section class="freq-focus ${f.enabled ? 'active' : ''}"><div><label>FREQUENCY FOCUS</label><button data-action="frequencyFocus" role="switch" aria-checked="${f.enabled}">${f.enabled ? 'ON' : 'OFF'}</button></div><div class="freq-control"><input data-focus-hz type="range" min="30" max="240" value="${f.hz}" aria-label="Trigger fundamental frequency"><strong>${f.hz}<small> Hz</small></strong><button data-action="focusListen" class="${ui.focusListen ? 'listening' : ''}">◉ LISTEN</button></div><div class="widths"><span>BAND</span>${[12, 24, 48].map((w) => `<button data-width="${w}" class="${f.width === w ? 'active' : ''}">±${w / 2}</button>`).join('')}</div></section>${knob('SENSITIVITY', 'sensitivity')}${knob('BLEED REJECT', 'bleed')}${knob('GHOST NOTES', 'ghost')}<div class="mode"><label>MODE</label><div><button data-mode="Live" class="${mode === 'Live' ? 'active' : ''}">LIVE</button><button data-mode="Studio" class="${mode === 'Studio' ? 'active' : ''}">STUDIO</button></div></div></aside>`;
-}
+let scopeRaf = 0, scopeTimer = 0;
+let scopeW = 0, scopeH = 0;
+let lastFlashAt = 0;
+function drawScope() {
+  const cv = document.getElementById('scopec');
+  let animate = false;
+  if (cv) {
+    const rect = cv.getBoundingClientRect();
+    if (rect.width > 10 && rect.height > 10) {
+      const st = scopeState();
+      animate = st.hasAudio;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const w = Math.round(rect.width * dpr), h = Math.round(rect.height * dpr);
+      if (w !== scopeW || h !== scopeH) { cv.width = w; cv.height = h; scopeW = w; scopeH = h; }
+      const g = cv.getContext('2d');
+      const W = cv.width, H = cv.height, mid = Math.round(H / 2), half = H * SCOPE_HALF;
+      g.clearRect(0, 0, W, H);
 
-function hitMarker(ev, snap, range) {
-  const x = ((ev.position - range.start) / range.width) * 100;
-  if (x < -1 || x > 101) return '';
-  const cls = ev.decision === 'rejected' ? 'reject' : ev.classification === 'ghost' ? 'ghost' : 'accept';
-  const sel = ev.eventId === ui.selected ? 'selected' : '';
-  const filtered = frequencyMatch(ev) ? '' : 'filtered';
-  const conf = clamp((ev.confidence - 0.4) / 0.6, 0.25, 1);
-  return `<button class="hit ${cls} ${filtered} ${sel}" style="left:${x.toFixed(3)}%;--height:${(22 + ev.velocityNorm * 68).toFixed(1)}%;opacity:${(0.55 + conf * 0.45).toFixed(2)}" data-hit="${ev.eventId}" aria-label="${filtered ? 'frequency filtered' : cls === 'reject' ? 'rejected' : ev.classification} hit, ${ev.frequency ?? '—'} hertz, velocity ${ev.velocity}, confidence ${Math.round(ev.confidence * 100)}%"><i></i></button>`;
-}
+      // dB grid, mirrored.
+      g.fillStyle = 'rgba(150,185,255,0.07)';
+      for (const db of [-12, -24, -36, -48]) {
+        const o = Math.round(dbToNorm(db) * half);
+        g.fillRect(0, mid - o, W, 1); g.fillRect(0, mid + o, W, 1);
+      }
+      g.fillStyle = 'rgba(150,185,255,0.16)';
+      g.fillRect(0, mid, W, 1);
 
-function fmtTime(sec) {
-  const m = Math.floor(sec / 60), s = sec % 60;
-  return `${String(m).padStart(2, '0')}:${s < 10 ? '0' : ''}${s.toFixed(sec < 60 && ui.zoom > 2 ? 2 : 0)}`;
-}
+      const thrDb = bridge.getSnapshot().parameters['detect.thresholdDb'] ?? -36;
+      const thrN = dbToNorm(thrDb);
 
-function hitMap() {
-  const snap = bridge.getSnapshot();
-  if (!snap.hasAudio) {
-    const emptyMsg = bridge.isLive
-      ? `<b>Waiting for audio from your DAW</b><br>Press play on the drum track — detected hits appear here in realtime.`
-      : `<b>Drop a drum recording anywhere</b> — WAV, AIFF, FLAC or MP3<br><br><button class="learn" data-action="load-audio" style="width:auto;padding:10px 22px">${icon('plus')} LOAD AUDIO</button> <button data-action="load-demo" class="select" style="width:auto;padding:10px 18px">TRY DEMO TAKE</button>`;
-    return `<section class="hit-map panel"><div class="map-head"><strong>${bridge.isLive ? 'LIVE · NO SIGNAL YET' : 'NO AUDIO LOADED'}</strong></div><div class="waveform empty" tabindex="0" aria-label="Empty hit map. ${bridge.isLive ? 'Play audio in the host to begin.' : 'Load audio to begin.'}"><div class="selection-info" style="inset:auto 0 auto 0;top:38%;text-align:center">${emptyMsg}</div></div><div class="lane"><label>CONFIDENCE</label><div class="confidence"></div></div><div class="lane threshold"><label>THRESHOLD</label><div></div></div><div class="legend"><span class="accepted">◆ ACCEPTED</span><span class="rejected">× REJECTED (BLEED)</span><span class="ghosted">◇ GHOST NOTE</span><span class="filtered-key">│ OUT OF BAND</span><em>LOAD AUDIO TO DETECT HITS</em></div></section>`;
+      if (st.hasAudio) {
+        // One min/max column per device pixel, columns touching, with the RMS
+        // body drawn over the peak envelope. Anything that reaches the
+        // threshold is drawn in the hot colour, full scale in the clip colour.
+        const tiles = bridge.getWaveformTiles(W);
+        if (tiles) {
+          const stride = tiles.length / W;
+          for (let x = 0; x < W; x++) {
+            const mn = tiles[x * stride], mx = tiles[x * stride + 1];
+            const up = ampToNorm(Math.max(0, mx)), dn = ampToNorm(Math.max(0, -mn));
+            if (up <= 0 && dn <= 0) continue;
+            const top = Math.round(mid - up * half), bot = Math.round(mid + dn * half);
+            const pk = Math.max(mx, -mn);
+            g.fillStyle = pk >= 0.999 ? '#ff6b6b' : Math.max(up, dn) >= thrN ? '#8cc6ff' : '#3f5680';
+            g.fillRect(x, top, 1, Math.max(1, bot - top));
+            if (stride >= 3) {
+              const r = ampToNorm(tiles[x * stride + 2]);
+              if (r > 0) {
+                const ro = Math.round(r * half);
+                g.fillStyle = Math.max(up, dn) >= thrN ? '#3d9bff' : '#2a3f66';
+                g.fillRect(x, mid - ro, 1, Math.max(1, ro * 2));
+              }
+            }
+          }
+        }
+        // Mirror of the threshold line (the draggable one is a DOM element).
+        g.fillStyle = 'rgba(140,198,255,0.28)';
+        g.fillRect(0, Math.round(mid + thrN * half), W, 1);
+
+        // Trigger markers: a tick on the top edge and a hairline, height by velocity.
+        for (const e of st.events) {
+          const x = Math.round((e.position / st.length) * W);
+          if (x < 0 || x >= W) continue;
+          const ghost = e.classification === 'ghost';
+          g.fillStyle = ghost ? 'rgba(63,224,207,0.22)' : 'rgba(255,255,255,0.20)';
+          g.fillRect(x, 0, 1, H);
+          g.fillStyle = ghost ? '#3fe0cf' : '#ffffff';
+          g.fillRect(x - dpr, 0, Math.max(2, 2 * dpr + 1), Math.round(5 * dpr));
+        }
+      }
+
+      // Hit feedback outside the canvas: TRIG lamp and loaded slots flash.
+      if (st.lastHitAt && st.lastHitAt !== lastFlashAt) {
+        lastFlashAt = st.lastHitAt;
+        document.getElementById('triglamp')?.classList.add('on');
+        document.querySelectorAll('.box.loaded').forEach((b) => b.classList.add('hit'));
+        setTimeout(() => {
+          document.getElementById('triglamp')?.classList.remove('on');
+          document.querySelectorAll('.box.hit').forEach((b) => b.classList.remove('hit'));
+        }, 110);
+      }
+      const count = document.getElementById('hitcount');
+      if (count && count.dataset.n !== String(st.hitCount)) { count.dataset.n = String(st.hitCount); count.textContent = `${st.hitCount} hits`; }
+      const hint = document.getElementById('scopehint');
+      if (hint) {
+        const anyLoaded = !!document.querySelector('.box.loaded');
+        const text = !st.hasAudio ? '' : !anyLoaded && st.hitCount > 0 ? 'Triggering. Drop a sample on a channel to hear it.' : '';
+        if (hint.textContent !== text) hint.textContent = text;
+      }
+    }
   }
-  const range = visibleRange(snap);
-  const inBandAccepted = snap.events.filter((e) => e.decision !== 'rejected' && frequencyMatch(e));
-  const sel = snap.events.find((e) => e.eventId === ui.selected);
-  const sr = snap.audio.sampleRate;
-  const selInfo = sel
-    ? `<b>${(sel.position / sr).toFixed(3)}s</b> · ${sel.frequency ?? '—'} Hz · VEL ${sel.velocity} · ${Math.round(sel.confidence * 100)}% CONF · ${sel.decision === 'rejected' ? 'REJECTED' : frequencyMatch(sel) ? sel.classification.toUpperCase() : 'FILTERED'}`
-    : '';
-  const warn = snap.warnings.length ? ` <em>· ${snap.warnings[snap.warnings.length - 1]}</em>` : '';
-  const focusNote = snap.focus.enabled ? ` <em>· ${snap.focus.hz} Hz ±${snap.focus.width / 2}</em>` : '';
-  const headline = bridge.isLive
-    ? `LIVE · ${inBandAccepted.length} HITS IN VIEW · ${snap.hitCountTotal ?? 0} TOTAL`
-    : `${inBandAccepted.length} HITS DETECTED${focusNote}`;
-  return `<section class="hit-map panel"><div class="map-head"><strong>${headline}${warn}</strong><div><button data-action="zoomout" aria-label="Zoom out">−</button><span>${ui.zoom.toFixed(1)}×</span><button data-action="zoomin" aria-label="Zoom in">＋</button>${bridge.isLive ? '' : `<button class="select" data-action="audition-mode" title="Audition bus">${ui.auditionMode.toUpperCase()}</button><button data-action="play">${icon(ui.playing ? 'pause' : 'play')} AUDITION</button>`}</div></div><div class="ruler">${[0, 1, 2, 3, 4, 5].map((n) => `<span style="left:${n * 20}%">${fmtTime((range.start + range.width * n / 5) / sr)}</span>`).join('')}</div><div class="waveform" tabindex="0" aria-label="Hit map waveform. Arrow keys select hits; A accept, R reject, G ghost; double-click adds a manual hit; Ctrl+wheel zooms.">${audioWaveSvg(snap)}<div class="playhead ${ui.playing ? 'moving' : ''}"></div>${snap.events.map((e) => hitMarker(e, snap, range)).join('')}<div class="selection-info">${selInfo}</div></div><div class="lane"><label>CONFIDENCE</label><div class="confidence">${laneSvg(snap.lanes.confidence, '#d9a94a', snap)}</div></div><div class="lane threshold"><label>THRESHOLD</label><div>${laneSvg(snap.lanes.threshold, '#8e9398', snap)}</div></div><div class="legend"><span class="accepted">◆ ACCEPTED</span><span class="rejected">× REJECTED (BLEED)</span><span class="ghosted">◇ GHOST NOTE</span><span class="filtered-key">│ OUT OF BAND</span><em>A/R/G EDIT · DBL-CLICK ADDS · CTRL+WHEEL ZOOM</em></div></section>`;
+  // Idle (no signal yet): poll gently instead of painting every frame.
+  if (animate) scopeRaf = requestAnimationFrame(drawScope);
+  else scopeTimer = setTimeout(drawScope, 250);
+}
+function restartScope() {
+  cancelAnimationFrame(scopeRaf); clearTimeout(scopeTimer);
+  scopeRaf = requestAnimationFrame(drawScope);
 }
 
-const escAttr = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+function scopeHTML(snap) {
+  const thrDb = snap.parameters['detect.thresholdDb'] ?? -36;
+  return `<div class="scope">
+    <label>DETECTOR INPUT</label>
+    <div class="scopemeta"><span id="hitcount" data-n=""></span><span class="triglamp" id="triglamp">TRIG</span></div>
+    <canvas id="scopec"></canvas>
+    <div class="dbscale"><i style="top:${threshToTop(-12)}%">-12</i><i style="top:${threshToTop(-24)}%">-24</i><i style="top:${threshToTop(-36)}%">-36</i><i style="top:${threshToTop(-48)}%">-48</i></div>
+    <div class="thresh" id="threshline" style="top:${threshToTop(thrDb)}%" title="Drag to set the trigger threshold"><b id="threshtag">${Math.round(thrDb)} dB</b></div>
+    <div class="scopehint" id="scopehint"></div>
+    ${!snap.hasAudio ? `<div class="empty-msg"><b>Waiting for audio</b>${bridge.isLive ? 'Play the track. Peaks that reach the line trigger the loaded samples.' : 'This preview has no audio input. Run DRUMSHIFT as a plugin or standalone to trigger from a track.'}</div>` : ''}
+  </div>`;
+}
 
-function sampleLibraryRows(snap) {
-  const q = ui.sampleQuery.toLowerCase();
-  const visible = snap.userLibrary.filter((s) => s.name.toLowerCase().includes(q));
-  const parts = [];
+// --- Detection range ----------------------------------------------------------
+// Low cut / high cut on what the detector listens to (never on the audio you
+// hear), on a log axis from 20 Hz to 20 kHz. Fully open is a true bypass.
 
-  if (visible.length) {
-    parts.push(visible.map((s) => `<article class="quick-sample"><button class="audition" data-audition="${s.id}" aria-label="Audition ${s.name}">▶</button><button class="sample-info" data-assign-sample="${s.id}"><span>${arrayWaveSvg(bridge.getUserSample(s.id)?.samples, '#8e9398', 60)}</span><b>${escAttr(s.name)}</b><small>LOADED · ${s.frequency ?? '—'} Hz · ${s.durationSec.toFixed(2)}s</small></button><button data-assign-sample="${s.id}" class="assign">USE</button></article>`).join(''));
+const F_MIN = 20, F_MAX = 20000;
+const hzToPct = (hz) => clamp((Math.log(hz / F_MIN) / Math.log(F_MAX / F_MIN)) * 100, 0, 100);
+const pctToHz = (pct) => F_MIN * Math.pow(F_MAX / F_MIN, clamp(pct, 0, 100) / 100);
+const fmtHz = (hz) => (hz >= 1000 ? `${(hz / 1000).toFixed(hz >= 10000 ? 0 : 1)} kHz` : `${Math.round(hz)} Hz`);
+const rangeOpen = (lo, hi) => lo <= 21 && hi >= 19999;
+
+function rangeCellHTML(snap) {
+  const lo = snap.range?.lo ?? 20, hi = snap.range?.hi ?? 20000;
+  const loPct = hzToPct(lo), hiPct = hzToPct(hi);
+  return `<div class="freqcell" title="What the detector listens to. Narrow it to isolate one drum from bleed. Double-click to reset.">
+    <label>DETECT RANGE</label>
+    <div class="rangestate ${rangeOpen(lo, hi) ? '' : 'on'}" id="rangestate">${rangeOpen(lo, hi) ? 'FULL RANGE' : 'FILTERED'}</div>
+    <div class="freqband" id="freqband">
+      <div class="ticks"><i style="left:${hzToPct(100)}%"></i><i style="left:${hzToPct(1000)}%"></i><i style="left:${hzToPct(10000)}%"></i></div>
+      <div class="fill" id="freqfill" style="left:${loPct}%;width:${hiPct - loPct}%"></div>
+      <div class="handle" data-freq="lo" style="left:${loPct}%"></div>
+      <div class="handle" data-freq="hi" style="left:${hiPct}%"></div>
+    </div>
+    <div class="freqaxis"><span style="left:0%">20</span><span style="left:${hzToPct(100)}%">100</span><span style="left:${hzToPct(1000)}%">1k</span><span style="left:${hzToPct(10000)}%">10k</span></div>
+    <div class="freqvals"><span><small>LOW CUT</small><em id="freqLoVal">${fmtHz(lo)}</em></span><span><small>HIGH CUT</small><em id="freqHiVal">${fmtHz(hi)}</em></span></div>
+  </div>`;
+}
+
+// --- 8 channel strips + sample slots -------------------------------------------
+
+const fmtDb = (v) => (v <= -59.5 ? '−∞ dB' : `${v >= 0 ? '+' : ''}${v.toFixed(1)} dB`);
+
+function stripHTML(l, i) {
+  const angle = -135 + ((l.tune + 12) / 24) * 270;
+  const tuneShown = `${l.tune > 0 ? '+' : ''}${Math.round(l.tune)}`;
+  return `<article class="strip ${i === ui.selectedLayer ? 'active' : ''} ${l.hasUserSample ? 'loaded' : ''}" style="--c:${l.color}" data-select-layer="${i}">
+    <div class="ch"><i></i>${i + 1}</div>
+    <div class="pcell"><span>TUNE</span><div class="knob tune" role="slider" tabindex="0" data-layer-tune="${i}" aria-label="Channel ${i + 1} tune" aria-valuemin="-12" aria-valuemax="12" aria-valuenow="${l.tune}" style="--a:${angle}deg"><i></i></div><span class="tuneval">${tuneShown}st</span></div>
+    <div class="btnrow"><button class="phasebtn ${l.phase ? 'on' : ''}" data-layer-phase="${i}" aria-pressed="${l.phase}" title="Phase invert">Ø</button><button class="mutebtn ${l.mute ? 'on' : ''}" data-layer-mute="${i}" aria-pressed="${l.mute}" title="Mute">M</button><button class="solobtn ${l.solo ? 'on' : ''}" data-layer-solo="${i}" aria-pressed="${l.solo}" title="Solo">S</button></div>
+    <div class="fadwrap"><div class="fad" data-fader="${i}"><b></b></div></div>
+    <div class="db" data-plate>${fmtDb(l.gain)}</div>
+  </article>`;
+}
+
+function mainrowHTML(snap) {
+  return `<div class="mainrow">
+    <div class="linkcol">
+      <button class="linkbtn ${ui.linkTune ? 'on' : ''}" data-action="link-tune" aria-pressed="${ui.linkTune}">LINK<br>TUNE</button>
+      <button class="linkbtn ${ui.linkPhase ? 'on' : ''}" data-action="link-phase" aria-pressed="${ui.linkPhase}">LINK<br>PHASE</button>
+    </div>
+    ${snap.layers.map(stripHTML).join('')}
+  </div>`;
+}
+
+const SHAPE_LAYER_KNOBS = { attack: { min: 0, max: 150 }, sustain: { min: 0, max: 1500 }, release: { min: 10, max: 2000 }, dynamics: { min: 0, max: 1 }, velocity: { min: -1, max: 1 } };
+const SHAPE_DEFAULTS = { attack: 0, sustain: 1500, release: 450, dynamics: 1, velocity: 0 };
+const isShaped = (l) => l.attack !== SHAPE_DEFAULTS.attack || l.sustain < 1499.5 || l.dynamics !== 1 || l.velocity !== 0;
+
+// The sample name is filled in with textContent after render (see fillText).
+function boxHTML(l, i) {
+  const state = l.hasUserSample ? 'loaded' : l.sampleMissing ? 'missing' : '';
+  return `<article class="box ${state} ${i === ui.selectedLayer ? 'active' : ''}" style="--c:${l.color}" data-select-layer="${i}" title="${l.hasUserSample ? 'Double-click to shape. Drop another sample to replace.' : 'Drop a sample here, or select this channel and press Enter in the browser.'}">
+    ${isShaped(l) && l.hasUserSample ? '<span class="shapebadge" title="Shaped">S</span>' : ''}
+    ${l.hasUserSample || l.sampleMissing
+      ? `<b data-box-name="${i}"></b>${l.sampleMissing ? '<small>file not found</small>' : ''}<button class="boxclear" data-clear-layer="${i}" aria-label="Remove sample from channel ${i + 1}" title="Remove sample">✕</button>`
+      : `<small class="droplabel">DROP<br>SAMPLE</small>`}
+  </article>`;
+}
+
+function boxrowHTML(snap) {
+  return `<div class="boxrow"><div></div>${snap.layers.map(boxHTML).join('')}</div>`;
+}
+
+// --- Sample browser (persistent DOM, patched in place) -----------------------
+
+// Real folder browsing is available in both real hosts — the native JUCE
+// plugin (bridge.isLive) and the Electron desktop shell
+// (bridge.hasFolderBrowsing). Only the plain browser preview, with no
+// filesystem access at all, falls back to an imported sample library.
+const hasFolders = () => bridge.isLive || bridge.hasFolderBrowsing;
+
+let browserEl = null, flistEl = null, searchEl = null;
+let listSignature = '';
+const fmtSize = (n) => (!n ? '' : n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+
+function buildBrowser() {
+  browserEl = el('div', 'browser');
+  browserEl.innerHTML = `
+    <div class="bhead"><label>SAMPLES</label><button class="auditionbtn on" id="auditionbtn" aria-pressed="true" title="Play a sample when you select it">AUDITION</button></div>
+    <button class="folderpath" data-action="pick-folder"><span id="folderName"></span><b>CHANGE</b></button>
+    <div class="crumbs" id="crumbs"></div>
+    <div class="searchwrap"><input id="bsearch" type="text" placeholder="Search all samples" maxlength="80" spellcheck="false" autocomplete="off" aria-label="Search samples"><button id="bclear" aria-label="Clear search" title="Clear">✕</button></div>
+    <div class="flist" id="flist" tabindex="0" role="listbox" aria-label="Samples"></div>
+    <div class="bfoot"><span id="bcount"></span><span id="bhint"></span></div>`;
+  flistEl = browserEl.querySelector('#flist');
+  searchEl = browserEl.querySelector('#bsearch');
+
+  browserEl.querySelector('[data-action="pick-folder"]').onclick = () => {
+    markInteraction();
+    if (hasFolders()) bridge.pickSampleFolder();
+    else pickFile({ multiple: true, onpick: importSampleFiles });
+  };
+  browserEl.querySelector('#auditionbtn').onclick = (e) => {
+    ui.autoAudition = !ui.autoAudition;
+    e.currentTarget.classList.toggle('on', ui.autoAudition);
+    e.currentTarget.setAttribute('aria-pressed', String(ui.autoAudition));
+  };
+
+  let searchTimer = 0;
+  const runSearch = () => {
+    ui.query = searchEl.value;
+    browserEl.classList.toggle('searching', !!ui.query.trim());
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      if (bridge.searchSamples) bridge.searchSamples(ui.query);
+      updateBrowser();
+    }, 160);
+  };
+  searchEl.oninput = runSearch;
+  searchEl.onkeydown = (e) => {
+    if (e.key === 'Escape') { searchEl.value = ''; runSearch(); e.stopPropagation(); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter') browserKey(e);
+  };
+  browserEl.querySelector('#bclear').onclick = () => { searchEl.value = ''; runSearch(); searchEl.focus(); };
+
+  // One set of delegated handlers for every row, present and future.
+  const rowOf = (e) => e.target.closest?.('.frow');
+  flistEl.onpointerdown = () => markInteraction();
+  flistEl.onclick = (e) => {
+    const r = rowOf(e); if (!r) return;
+    markInteraction();
+    if (r.dataset.openDir) { bridge.openFolderPath?.(r.dataset.openDir); return; }
+    selectRow(r, { audition: ui.autoAudition || !!e.target.closest('em') });
+  };
+  flistEl.ondblclick = (e) => {
+    const r = rowOf(e); if (!r || r.dataset.openDir) return;
+    loadRowToLayer(r, ui.selectedLayer);
+  };
+  flistEl.ondragstart = (e) => {
+    const r = rowOf(e); if (!r || r.dataset.openDir) { e.preventDefault(); return; }
+    markInteraction(); gestureActive = true;
+    if (r.dataset.path) e.dataTransfer.setData('text/x-ds-path', r.dataset.path);
+    if (r.dataset.sample) e.dataTransfer.setData('text/x-ds-sample', r.dataset.sample);
+    e.dataTransfer.effectAllowed = 'copy';
+    r.classList.add('dragging');
+    document.body.classList.add('dragging-sample');
+  };
+  flistEl.ondragend = () => {
+    gestureActive = false; markInteraction();
+    flistEl.querySelector('.dragging')?.classList.remove('dragging');
+    document.body.classList.remove('dragging-sample');
+  };
+  flistEl.onkeydown = browserKey;
+}
+
+const rowKey = (r) => r.dataset.path || r.dataset.sample || '';
+const fileRows = () => [...flistEl.querySelectorAll('.frow[data-path],.frow[data-sample]')];
+
+function auditionRow(r) {
+  if (r.dataset.path) bridge.auditionPath?.(r.dataset.path);
+  else if (r.dataset.sample) {
+    const res = bridge.auditionById(r.dataset.sample);
+    if (res?.status === 'local' && res.sample) playBuffer(res.sample.samples, res.sample.sampleRate);
   }
+}
 
-  // Disk browser (plugin only): every one-shot under the chosen folder,
-  // auditioned and assigned without leaving the rack.
-  const folderFiles = bridge.isLive && snap.folder
-    ? snap.folder.files.filter((f) => `${f.name} ${f.folder}`.toLowerCase().includes(q))
-    : [];
-  if (folderFiles.length) {
-    parts.push(folderFiles.slice(0, 200).map((f) => `<article class="quick-sample"><button class="audition" data-audition-path="${escAttr(f.path)}" aria-label="Audition ${escAttr(f.name)}">▶</button><button class="sample-info" data-use-path="${escAttr(f.path)}"><b>${escAttr(f.name)}</b><small>${escAttr(f.folder)}</small></button><button data-use-path="${escAttr(f.path)}" class="assign">USE</button></article>`).join(''));
-    if (snap.folder.truncated || folderFiles.length > 200) {
-      parts.push(`<div class="no-samples"><span>Showing the first ${Math.min(folderFiles.length, 200)} files — refine the search to narrow down.</span></div>`);
+function selectRow(r, { audition = false, scroll = false } = {}) {
+  ui.browserSel = rowKey(r);
+  flistEl.querySelector('.frow.sel')?.classList.remove('sel');
+  r.classList.add('sel');
+  if (scroll) r.scrollIntoView({ block: 'nearest' });
+  if (audition) auditionRow(r);
+}
+
+async function loadRowToLayer(r, layer) {
+  markInteraction();
+  const path = r.dataset.path, sampleId = r.dataset.sample;
+  ui.selectedLayer = layer;
+  if (path && bridge.isLive) { bridge.useFolderFile(path, layer); return; }
+  if (path && bridge.readFolderFileBytes) {
+    const bytes = await bridge.readFolderFileBytes(path);
+    if (!bytes) { setToast('Could not read file'); return; }
+    await importAndAssign(new File([new Uint8Array(bytes)], path.split(/[\\/]/).pop()), layer);
+    return;
+  }
+  if (sampleId) {
+    const res = bridge.assignSampleToLayer(sampleId, layer);
+    if (res.status === 'ok') { persist(); render(); setToast(`${res.name} on channel ${layer + 1}`); }
+  }
+}
+
+// Up/Down walk the list (auditioning as they go), Enter loads the selection
+// onto the selected channel, Space auditions it again.
+function browserKey(e) {
+  const rows = fileRows();
+  if (!rows.length) return;
+  const idx = rows.findIndex((r) => rowKey(r) === ui.browserSel);
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault(); markInteraction();
+    const next = idx < 0 ? 0 : clamp(idx + (e.key === 'ArrowDown' ? 1 : -1), 0, rows.length - 1);
+    selectRow(rows[next], { audition: ui.autoAudition, scroll: true });
+  } else if (e.key === 'Enter' && idx >= 0) {
+    e.preventDefault(); loadRowToLayer(rows[idx], ui.selectedLayer);
+  } else if (e.key === ' ' && idx >= 0 && e.target !== searchEl) {
+    e.preventDefault(); auditionRow(rows[idx]);
+  }
+}
+
+function browserModel(snap) {
+  const q = ui.query.trim();
+  if (!hasFolders()) {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const files = snap.userLibrary
+      .filter((s) => words.every((w) => s.name.toLowerCase().includes(w)))
+      .map((s) => ({ sample: s.id, name: s.name, meta: `${s.durationSec.toFixed(2)} s` }));
+    return { mode: 'library', files, folders: [], parent: null, empty: snap.userLibrary.length ? 'No samples match.' : 'Click CHANGE to add sample files, then drag them onto a channel.' };
+  }
+  if (q) {
+    const s = snap.search;
+    if (!s || s.query !== ui.query) return { mode: 'search', pending: true, files: [], folders: [], parent: null };
+    return {
+      mode: 'search', files: s.files.map((f) => ({ path: f.path, name: f.name, meta: [f.ext, fmtSize(f.size)].filter(Boolean).join(' · '), sub: f.folder })),
+      folders: [], parent: null, truncated: s.truncated, empty: 'No samples match.'
+    };
+  }
+  const d = snap.folder;
+  if (!d) return { mode: 'folder', files: [], folders: [], parent: null, empty: 'Click CHANGE to choose a folder of one-shots.' };
+  return {
+    mode: 'folder', path: d.path, parent: d.parent, folders: d.folders, truncated: d.truncated,
+    files: d.files.map((f) => ({ path: f.path, name: f.name, meta: [f.ext, fmtSize(f.size)].filter(Boolean).join(' · ') })),
+    empty: 'No audio files in this folder.'
+  };
+}
+
+function updateBrowser(snapIn) {
+  if (!browserEl) return;
+  const snap = snapIn || bridge.getSnapshot();
+  const d = hasFolders() ? snap.folder : null;
+  const m = browserModel(snap);
+
+  browserEl.querySelector('#folderName').textContent = d ? (d.rootName || d.root) : 'USER SAMPLES';
+  browserEl.querySelector('.folderpath').title = d ? d.root : 'Add sample files';
+  searchEl.placeholder = hasFolders() ? 'Search all samples' : 'Filter samples';
+
+  // Breadcrumb: root, then each folder below it.
+  const crumbs = browserEl.querySelector('#crumbs');
+  const crumbSig = d ? `${d.root}|${d.rel || ''}` : '';
+  if (crumbs.dataset.sig !== crumbSig) {
+    crumbs.dataset.sig = crumbSig;
+    crumbs.replaceChildren();
+    if (d) {
+      const sep = d.root.includes('\\') ? '\\' : '/';
+      const parts = (d.rel || '').split('/').filter(Boolean);
+      const mk = (label, path, last) => {
+        const b = el('button', last ? 'here' : '', label);
+        if (!last) b.onclick = () => { markInteraction(); bridge.openFolderPath?.(path); };
+        return b;
+      };
+      crumbs.append(mk(d.rootName || 'Root', d.root, parts.length === 0));
+      parts.forEach((p, i) => {
+        crumbs.append(el('i', '', '›'), mk(p, d.root + sep + parts.slice(0, i + 1).join(sep), i === parts.length - 1));
+      });
     }
   }
 
-  if (parts.length) return parts.join('');
-  if (bridge.isLive && snap.folder) {
-    return `<div class="no-samples"><b>No matching samples</b><span>Try another search, or choose a different folder.</span></div>`;
+  const sig = JSON.stringify([m.mode, m.path, m.pending, ui.query, m.parent, m.folders.map((f) => f.path), m.files.map((f) => f.path || f.sample), m.truncated]);
+  if (sig !== listSignature) {
+    const keepScroll = listSignature.startsWith(JSON.stringify([m.mode, m.path]).slice(0, -1)) ? flistEl.scrollTop : 0;
+    listSignature = sig;
+    const frag = document.createDocumentFragment();
+    if (m.pending) frag.append(el('div', 'empty', 'Searching…'));
+    if (m.parent) {
+      const r = el('div', 'frow dirrow'); r.dataset.openDir = m.parent;
+      r.append(el('em', 'up', '↰'), el('span', 'fname', 'Back'));
+      frag.append(r);
+    }
+    for (const f of m.folders) {
+      const r = el('div', 'frow dirrow'); r.dataset.openDir = f.path;
+      r.append(el('em', 'dir'), el('span', 'fname', f.name), el('small', '', '›'));
+      frag.append(r);
+    }
+    for (const f of m.files) {
+      const r = el('div', 'frow'); r.draggable = true; r.setAttribute('role', 'option');
+      if (f.path) r.dataset.path = f.path; else r.dataset.sample = f.sample;
+      const name = el('span', 'fname', f.name);
+      if (f.sub) name.append(el('u', '', f.sub));
+      r.append(el('em', 'play', '▶'), name, el('span', 'chips'), el('small', '', f.meta));
+      r.title = f.sub ? `${f.sub}/${f.name}` : f.name;
+      frag.append(r);
+    }
+    if (!m.pending && !m.folders.length && !m.files.length) frag.append(el('div', 'empty', m.empty));
+    if (m.truncated) frag.append(el('div', 'empty', m.mode === 'search' ? 'Showing the first 300 matches. Refine the search.' : 'Showing the first 1500 files.'));
+    flistEl.replaceChildren(frag);
+    flistEl.scrollTop = keepScroll;
   }
-  if (bridge.isLive) {
-    return `<div class="no-samples"><b>No samples loaded yet</b><span>Drop audio files here, or browse your sample folder below — like your trigger library.</span></div>`;
-  }
-  if (!snap.userLibrary.length) {
-    return `<div class="no-samples"><b>No samples loaded yet</b><span>Add your own one-shots below — they replace the synthesized factory voices.</span></div>`;
-  }
-  return `<div class="no-samples"><b>No matching samples</b><span>Try another search or add a folder.</span></div>`;
-}
 
-// Sample browser: always visible (no more SAMPLES/LAYERS toggle) — mixing
-// now happens in the persistent layer row below the hit map, so this panel
-// is purely "what sound goes on the selected layer next".
-function layerRack() {
-  const snap = bridge.getSnapshot();
-  return `<aside class="layer-rack panel ${ui.drawer ? 'open' : ''}"><div class="rack-mode"><label>SAMPLE BROWSER</label><button class="rack-close" data-action="drawer" aria-label="Close sample browser">${icon('close')}</button></div><section class="quick-browser"><div class="browser-purpose"><span>Choose the sound that will replace each detected hit</span><b>ASSIGN TO LAYER ${ui.selectedLayer + 1} · ${snap.layers[ui.selectedLayer].name}</b></div><div class="quick-search">${icon('search')}<input data-sample-search aria-label="Search user samples" placeholder="Search your samples" value="${ui.sampleQuery}"></div><div class="library-path">${bridge.isLive && snap.folder ? `<button data-action="pick-folder" title="${escAttr(snap.folder.root)}">${escAttr(snap.folder.rootName.toUpperCase())}</button><span>›</span><button>${snap.folder.files.length} FILES</button>` : `<button>USER SAMPLES</button><span>›</span><button>${snap.profile.toUpperCase()}S</button>`}<button class="folder" data-action="${bridge.isLive ? 'pick-folder' : 'add-samples'}">＋ FOLDER</button></div><div class="quick-results">${sampleLibraryRows(snap)}</div><button class="import-samples" data-action="${bridge.isLive ? 'pick-folder' : 'add-samples'}">${icon('plus')} ${bridge.isLive ? 'BROWSE SAMPLE FOLDER' : 'ADD SAMPLE FOLDER'}</button></section></aside>`;
-}
-
-// The four real layers, always visible as a mixer row under the hit map —
-// this replaces the old LAYERS tab. Click a card to make it the assign
-// target in the browser above; drop a file directly on a card to load and
-// assign it in one motion.
-function mixerRow() {
-  const snap = bridge.getSnapshot();
-  const anySolo = snap.layers.some((x) => x.solo);
-  return snap.layers.map((l, i) => {
-    const wavData = l.hasUserSample ? bridge.layers[i].buffer : getVoice(l.role, 0, 8000);
-    return `<article class="layer ${i === ui.selectedLayer ? 'selected-layer' : ''} ${anySolo && !l.solo ? 'dim' : ''} ${l.mute ? 'muted' : ''}" style="--accent:${l.color}" data-select-layer="${i}"><div class="accent"></div><b class="index">${i + 1}</b><div class="layer-name"><strong>${l.name}</strong><small>${l.sample}${l.hasUserSample ? ` · <button data-action="clear-layer-sample" data-layer="${i}" style="all:unset;cursor:pointer;text-decoration:underline">RESET</button>` : ' · FACTORY'}</small></div><button data-solo="${i}" class="${l.solo ? 'on' : ''}" aria-pressed="${l.solo}">S</button><button data-mute="${i}" class="${l.mute ? 'on' : ''}" aria-pressed="${l.mute}">M</button><div class="mini-wave">${arrayWaveSvg(wavData, l.color)}</div><div class="mini-level"><i style="--angle:${-135 + (l.gain + 12) / 24 * 270}deg"></i><small>${l.gain.toFixed(1)} dB</small></div></article>`;
-  }).join('');
-}
-
-function alignment() {
-  const snap = bridge.getSnapshot();
-  const a = snap.alignment;
-  const rep = replacementBus();
-  const score = Math.round(a.score * 100);
-  const polarity = a.mode === 'Manual' ? snap.parameters['align.polarity'] : a.polarity;
-  // Live mode has no offline alignment analysis — show the ring as inactive
-  // rather than pretending a score of zero.
-  const ring = bridge.isLive
-    ? `<div class="score inactive" role="status" aria-label="Alignment analysis runs on captured takes"><span>ALIGN</span><strong>—</strong></div>`
-    : `<div class="score" style="--score-pct:${score}" role="status" aria-label="Phase compatibility ${score} percent, ${a.mode} mode"><span data-action="align-mode" title="Change alignment mode">${a.mode === 'Phase' ? 'PHASE LOCK' : a.mode.toUpperCase()}</span><strong>${score}<small>%</small></strong></div>`;
-  return `<footer class="alignment"><div class="align-waves"><div><label>ORIGINAL</label>${snap.hasAudio ? audioWaveSvg(snap, 180, '#8e9398') : ''}</div><div><label>REPLACEMENT</label>${rep ? arrayWaveSvg(rep, '#d9a94a', 180) : ''}</div></div><div class="phase">${ring}</div>${knob('OFFSET', 'offset', 'md')}<div class="polarity"><label>POLARITY</label><button data-action="polarity" class="${polarity ? 'active' : ''}" aria-pressed="${polarity}">Ø</button><small>${polarity ? 'INVERTED' : 'NORMAL'}</small></div>${knob('DYNAMICS', 'dynamics', 'md')}${knob('REPLACE', 'replace', 'xl')}<button class="midi" draggable="true" data-action="drag-midi" title="Drag a Standard MIDI File into your DAW"><span>♫</span><strong>MIDI</strong><small>DRAG</small></button></footer>`;
-}
-
-function detect() {
-  return `<div class="workspace detect">${leftRail()}${hitMap()}<button class="drawer-toggle" data-action="drawer">${icon('menu')} SAMPLES</button>${layerRack()}<div class="mixer-row">${mixerRow()}</div></div>${alignment()}`;
-}
-
-function noteLabel(snap) {
-  const notes = { Kick: '36 · C1', Snare: '38 · D1', Tom: '48 · C2', 'Floor Tom': '41 · F1' };
-  return notes[snap.profile] || '38 · D1';
-}
-
-function shape() {
-  const snap = bridge.getSnapshot();
-  const target = snap.shape.target;
-  const mods = [
-    { name: 'TRANSIENT', knobs: [['ATTACK', 'transient.attack'], ['SUSTAIN', 'transient.sustain']] },
-    { name: 'TUNE', disabled: true },
-    { name: 'TONE', knobs: [['TILT', 'tone.tilt'], ['BODY', 'tone.body'], ['AIR', 'tone.air']] },
-    { name: 'ENVELOPE', disabled: true },
-    { name: 'SATURATION', knobs: [['DRIVE', 'saturation.drive'], ['MIX', 'saturation.mix']] },
-    { name: 'FILTER', knobs: [['HIGH PASS', 'filter.hp'], ['LOW PASS', 'filter.lp']] },
-    { name: 'STEREO', disabled: true },
-    { name: 'OUTPUT', knobs: [['ORIGINAL', 'output.original'], ['REPLACEMENT', 'output.replacement']] }
-  ];
-  const visuals = { TRANSIENT: getVoice('crack', 0, 8000), TONE: getVoice('body', 0, 8000), SATURATION: getVoice('sub', 0, 8000), OUTPUT: getVoice('room', 0, 8000) };
-  return `<section class="shape-screen"><div class="target panel"><label>TARGET</label>${['original', 'replacement', 'both'].map((t) => `<button data-shape-target="${t}" class="${target === t ? 'active' : ''}">${t.toUpperCase()}</button>`).join('')}<span>TRANSIENT → TONE → SATURATION → FILTER → OUTPUT · AUDITION REFLECTS SHAPE</span></div><div class="modules">${mods.map((m) => m.disabled
-    ? `<article class="module panel" style="opacity:.45"><header><b>${m.name}</b><button aria-label="${m.name} arrives with the native engine" disabled>◌</button></header><div class="module-visual"><svg viewBox="0 0 100 40"><path d="M0 35 C20 35 20 8 40 8 L75 8 C88 8 88 35 100 35"/></svg></div><div class="module-controls"><div class="knob-copy" style="grid-column:1/-1;text-align:center"><span>NATIVE ENGINE · V1.1</span></div></div></article>`
-    : `<article class="module panel"><header><b>${m.name}</b><button aria-label="${m.name} active" class="active">◉</button></header><div class="module-visual">${m.name === 'FILTER' ? `<svg viewBox="0 0 100 40"><path d="M0 35 C20 35 20 8 40 8 L75 8 C88 8 88 35 100 35"/></svg>` : arrayWaveSvg(visuals[m.name], { TRANSIENT: '#d9a94a', TONE: '#3ea6a0', SATURATION: '#c65a42', OUTPUT: '#8b67b8' }[m.name])}</div><div class="module-controls">${m.knobs.map(([label, path]) => `<div>${shapeKnob(label, path)}</div>`).join('')}</div></article>`).join('')}</div></section>`;
-}
-
-function exportScreen() {
-  const snap = bridge.getSnapshot();
-  const c = ui.cleanup;
-  const preview = bridge.getExportPreview({
-    minVelocity: c.minVelocity, minSpacingMs: c.minSpacingMs,
-    quantize: c.quantize, gridMs: c.gridMs, includeGhosts: c.includeGhosts
+  // Cheap pass: selection highlight and "loaded on channel N" chips.
+  const loaded = new Map();
+  snap.layers.forEach((l, i) => {
+    const key = l.samplePath || l.sampleId || '';
+    if (key && (l.hasUserSample || l.sampleMissing)) loaded.set(key, [...(loaded.get(key) || []), { n: i + 1, c: l.color }]);
   });
-  const dur = snap.hasAudio ? snap.audio.durationSec : 0;
-  const len = snap.hasAudio ? snap.audio.length : 1;
-  const filename = ui.filename || (snap.hasAudio ? `DRUMSHIFT_${snap.profile.replace(/ /g, '')}_Take.mid` : 'DRUMSHIFT.mid');
-  return `<div class="workspace export-screen"><aside class="export-format panel"><div class="section-title"><span>DELIVERY</span><small>MIDI / AUDIO</small></div><label>FORMAT</label><div class="format-toggle"><button class="active">MIDI</button><button data-action="export-audio" ${bridge.isLive ? 'disabled title="Render audio from your DAW — the plugin processes in place"' : `title="Render ${ui.auditionMode} bus to WAV"`}>AUDIO</button></div><label>RANGE</label><div class="select static">${bridge.isLive ? 'LIVE CAPTURE' : 'ANALYZED RANGE'}<b>AUTO</b></div><label>DESTINATION</label><div class="select static">DRAG OR EXPORT<b>FILE</b></div><div class="export-stats"><p><span>EVENTS</span><b>${preview.eventCount}</b></p><p><span>RANGE</span><b>${fmtTime(0)}–${fmtTime(dur)}</b></p><p><span>NOTE</span><b>${noteLabel(snap)}</b></p></div></aside><section class="export-preview panel"><div class="map-head"><strong>EVENT PREVIEW</strong><span>${dur.toFixed(2)} SEC · ${snap.hasAudio ? snap.audio.bpm : 120} BPM</span></div><div class="piano-roll"><div class="keys"><span>D1</span><span>C1</span><span>B0</span></div><div class="notes">${preview.events.map((e) => `<i style="left:${(e.position / len * 100).toFixed(2)}%;height:${(15 + e.velocity / 127 * 65).toFixed(1)}%"></i>`).join('')}</div></div><div class="cleanup"><label>CLEANUP</label><button data-cleanup="minVelocity">MIN VELOCITY ${c.minVelocity}</button><button data-cleanup="minSpacingMs">MIN SPACING ${c.minSpacingMs}ms</button><button data-cleanup="quantize" class="${c.quantize > 0 ? 'active' : ''}">QUANTIZE ${c.quantize > 0 ? Math.round(c.quantize * 100) + '%' : 'OFF'}</button><button data-cleanup="noteLengthMs">NOTE LENGTH ${c.noteLengthMs}ms</button><button data-cleanup="includeGhosts" class="${c.includeGhosts ? 'active' : ''}">GHOSTS ${c.includeGhosts ? 'INCLUDE' : 'EXCLUDE'}</button></div></section><aside class="export-actions panel"><label>MIDI MAPPING</label><div class="select static">GM DRUMS<b>${noteLabel(snap)}</b></div><label>FILENAME</label><input data-input="filename" value="${filename}" aria-label="Export filename"><div class="drag-file" draggable="true" data-action="drag-midi"><span>♫</span><b>DRAG MIDI</b><small>DROP INTO YOUR DAW</small></div><button class="export-button" data-action="export-midi">${icon('export')} EXPORT MIDI</button></aside></div>`;
+  for (const r of flistEl.children) {
+    if (!r.classList?.contains('frow') || r.dataset.openDir) continue;
+    const key = rowKey(r);
+    r.classList.toggle('sel', key === ui.browserSel);
+    const chips = r.querySelector('.chips');
+    const on = loaded.get(key) || [];
+    const chipSig = on.map((c) => c.n).join(',');
+    if (chips.dataset.sig !== chipSig) {
+      chips.dataset.sig = chipSig;
+      chips.replaceChildren(...on.map((c) => { const b = el('b', '', String(c.n)); b.style.setProperty('--c', c.c); return b; }));
+    }
+  }
+
+  const nFiles = m.files.length, nDirs = m.folders.length;
+  browserEl.querySelector('#bcount').textContent = m.pending ? '' : m.mode === 'search'
+    ? `${nFiles} match${nFiles === 1 ? '' : 'es'}`
+    : `${nFiles} sample${nFiles === 1 ? '' : 's'}${nDirs ? ` · ${nDirs} folder${nDirs === 1 ? '' : 's'}` : ''}`;
+  browserEl.querySelector('#bhint').textContent = nFiles ? `Enter → CH ${ui.selectedLayer + 1}` : '';
 }
 
-// --- Render + persistence --------------------------------------------------
+// --- Transient-shape popup ---------------------------------------------------
+
+const shapeReadout = (key, v) => key === 'dynamics' ? `${Math.round(v * 100)}%` : key === 'velocity' ? v.toFixed(2)
+  : key === 'sustain' && v >= 1499.5 ? 'FULL' : `${Math.round(v)} ms`;
+
+function shapeLayerKnob(key, label, l) {
+  const cfg = SHAPE_LAYER_KNOBS[key];
+  const v = l[key];
+  const angle = -135 + ((v - cfg.min) / (cfg.max - cfg.min)) * 270;
+  return `<div class="spctrl"><div class="knob small" role="slider" tabindex="0" data-shape-knob="${key}" aria-label="${label}" aria-valuemin="${cfg.min}" aria-valuemax="${cfg.max}" aria-valuenow="${v}" style="--a:${angle}deg"><i></i></div><span class="lbl">${label}</span><b data-shape-readout="${key}">${shapeReadout(key, v)}</b></div>`;
+}
+
+function shapePopupHTML(snap) {
+  const i = ui.shapeChannel;
+  if (i < 0) return '';
+  const l = snap.layers[i];
+  if (!l) return '';
+  const hi = ui.shapeHighlight;
+  return `<div class="shapeveil" id="shapeveil">
+    <div class="shapepop" role="dialog" aria-label="Channel ${i + 1} transient shape">
+      <div class="sphead" style="--c:${l.color}"><i></i><b>CH ${i + 1} · TRANSIENT SHAPE</b><small data-shape-name></small><button class="spclose" data-action="close-shape" aria-label="Close">✕</button></div>
+      <div class="spgraphwrap"><canvas class="spgraph" id="spgraph"></canvas>
+        <div class="splegend">
+          <span class="${!hi || hi === 'shape' ? 'hot' : ''}"><i style="background:var(--amber)"></i>ENVELOPE</span>
+          <span class="${hi === 'velocity' ? 'hot' : ''}"><i style="background:var(--accent)"></i>VELOCITY CURVE</span>
+          <span class="${hi === 'dynamics' ? 'hot' : ''}"><i style="background:var(--rose)"></i>DYNAMICS</span>
+        </div>
+      </div>
+      <div class="sprow">
+        <div class="spgroup">${shapeLayerKnob('attack', 'ATTACK', l)}${shapeLayerKnob('sustain', 'SUSTAIN', l)}${shapeLayerKnob('release', 'RELEASE', l)}</div>
+        <div class="spdivider"></div>
+        <div class="spgroup">${shapeLayerKnob('dynamics', 'DYNAMICS', l)}${shapeLayerKnob('velocity', 'VELOCITY', l)}</div>
+      </div>
+      <div class="spfoot">SUSTAIN at FULL plays the whole sample. Lower it to gate the tail, then RELEASE sets the fade. DYNAMICS and VELOCITY shape how hit strength maps to level.</div>
+    </div>
+  </div>`;
+}
+
+let shapeGraphRaf = 0;
+function drawShapeGraph() {
+  const cv = document.getElementById('spgraph');
+  if (!cv || ui.shapeChannel < 0) { cancelAnimationFrame(shapeGraphRaf); return; }
+  const rect = cv.getBoundingClientRect();
+  if (rect.width < 10 || rect.height < 10) { shapeGraphRaf = requestAnimationFrame(drawShapeGraph); return; }
+  const w = Math.round(rect.width * 2), h = Math.round(rect.height * 2);
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  const g = cv.getContext('2d');
+  const l = bridge.getSnapshot().layers[ui.shapeChannel];
+  if (!l) return;
+  const W = cv.width, H = cv.height, baseY = H * 0.92, topPad = H * 0.08, usable = baseY - topPad, peak = 0.92;
+  const hi = ui.shapeHighlight;
+  g.clearRect(0, 0, W, H);
+
+  const full = l.sustain >= 1499.5;
+  const total = Math.max(1, l.attack + l.sustain + (full ? 0 : l.release));
+  const aFrac = l.attack / total, sFrac = l.sustain / total;
+  const peakY = baseY - peak * usable;
+  g.globalAlpha = hi && hi !== 'shape' ? 0.28 : 1;
+  g.strokeStyle = '#f0b45a'; g.lineWidth = hi === 'shape' ? 3 : 2;
+  g.shadowColor = hi === 'shape' ? '#f0b45a' : 'transparent'; g.shadowBlur = hi === 'shape' ? 10 : 0;
+  g.beginPath();
+  g.moveTo(0, baseY);
+  g.lineTo(aFrac * W, peakY);
+  g.lineTo((aFrac + sFrac) * W, peakY);
+  if (!full) {
+    for (let px = (aFrac + sFrac) * W; px <= W; px += 3) {
+      const rx = (px / W - aFrac - sFrac) / Math.max(0.0001, 1 - aFrac - sFrac);
+      g.lineTo(px, baseY - peak * Math.exp(-rx * 5.2) * usable);
+    }
+  }
+  g.stroke(); g.shadowBlur = 0; g.globalAlpha = 1;
+
+  const vk = Math.pow(2, l.velocity * 2);
+  g.globalAlpha = hi && hi !== 'velocity' ? 0.25 : 1;
+  g.strokeStyle = '#3d9bff'; g.lineWidth = hi === 'velocity' ? 3 : 1.6;
+  g.shadowColor = hi === 'velocity' ? '#3d9bff' : 'transparent'; g.shadowBlur = hi === 'velocity' ? 10 : 0;
+  g.beginPath();
+  for (let px = 0; px <= W; px += 3) {
+    const x = px / W, y = Math.pow(x, vk);
+    px === 0 ? g.moveTo(px, baseY - y * usable) : g.lineTo(px, baseY - y * usable);
+  }
+  g.stroke(); g.shadowBlur = 0; g.globalAlpha = 1;
+
+  const amt = l.dynamics, pivot = 0.5;
+  g.globalAlpha = hi && hi !== 'dynamics' ? 0.25 : 1;
+  g.strokeStyle = '#ff6b6b'; g.lineWidth = hi === 'dynamics' ? 3 : 1.6;
+  g.shadowColor = hi === 'dynamics' ? '#ff6b6b' : 'transparent'; g.shadowBlur = hi === 'dynamics' ? 10 : 0;
+  g.beginPath();
+  for (let px = 0; px <= W; px += 3) {
+    const x = px / W, y = clamp(pivot + (x - pivot) * amt, 0, 1);
+    px === 0 ? g.moveTo(px, baseY - y * usable) : g.lineTo(px, baseY - y * usable);
+  }
+  g.stroke(); g.shadowBlur = 0; g.globalAlpha = 1;
+
+  shapeGraphRaf = requestAnimationFrame(drawShapeGraph);
+}
+
+function closeShape() { ui.shapeChannel = -1; ui.shapeHighlight = null; persist(); render(); }
+
+// --- Settings / presets --------------------------------------------------------
+
+function closeSettings() { ui.settingsOpen = false; render(); }
+
+function settingsPopupHTML() {
+  if (!ui.settingsOpen) return '';
+  return `<div class="shapeveil" id="settingsveil">
+    <div class="shapepop" style="width:440px" role="dialog" aria-label="Settings">
+      <div class="sphead"><i></i><b>SETTINGS</b><button class="spclose" data-action="close-settings" aria-label="Close">✕</button></div>
+      <div class="setting-body">
+        <label class="setting-label">SAMPLE FOLDER</label>
+        <button class="folderpath" data-action="pick-folder-settings"><span data-settings-folder></span><b>BROWSE</b></button>
+        <p class="setting-note">${hasFolders()
+          ? 'The browser opens on this folder every time, until you change it. Samples you load are saved with your session and with presets.'
+          : 'Folder browsing needs a real filesystem. Open the plugin, the standalone or the desktop app.'}</p>
+        ${bridge.isLive ? '<button class="widebtn" data-action="audio-settings">AUDIO DEVICE SETTINGS</button>' : ''}
+      </div>
+    </div>
+  </div>`;
+}
+
+function closePresets() { ui.presetsOpen = false; render(); }
+
+function presetsPopupHTML() {
+  if (!ui.presetsOpen) return '';
+  return `<div class="shapeveil" id="presetsveil">
+    <div class="shapepop" style="width:380px" role="dialog" aria-label="Presets">
+      <div class="sphead"><i></i><b>PRESETS</b><button class="spclose" data-action="close-presets" aria-label="Close">✕</button></div>
+      <div class="setting-body">
+        <label class="setting-label">SAVE CURRENT AS</label>
+        <div class="presetsave"><input type="text" id="presetNameInput" placeholder="Preset name" maxlength="48" spellcheck="false" autocomplete="off"><button data-action="save-preset">SAVE</button></div>
+        <label class="setting-label" style="margin-top:14px">SAVED PRESETS</label>
+        <div class="presetlist" id="presetlist"></div>
+      </div>
+    </div>
+  </div>`;
+}
+
+// --- Render -----------------------------------------------------------------
+
+let mainEl = null, overlayEl = null, toastEl = null;
+
+function buildShell() {
+  app.innerHTML = `<div class="unit"><div class="titlebar"><button class="presetbtn" data-action="open-presets" title="Presets">PRESETS</button><b class="appname">DRUM<i>SHIFT</i></b><button class="gearbtn" data-action="open-settings" aria-label="Settings" title="Settings">⚙</button></div><div class="body"><div class="maincells" id="maincells"></div></div><div id="overlays"></div></div><div class="toast" role="status" aria-live="polite"></div>`;
+  mainEl = app.querySelector('#maincells');
+  overlayEl = app.querySelector('#overlays');
+  toastEl = app.querySelector('.toast');
+  buildBrowser();
+  app.querySelector('.body').append(browserEl);
+  app.querySelector('[data-action="open-settings"]').onclick = () => { ui.settingsOpen = true; render(); };
+  app.querySelector('[data-action="open-presets"]').onclick = () => { ui.presetsOpen = true; render(); };
+}
+
+// User-provided strings go in as text, never as markup.
+function fillText(snap) {
+  mainEl.querySelectorAll('[data-box-name]').forEach((b) => { b.textContent = snap.layers[+b.dataset.boxName]?.sample || ''; });
+  const shapeName = overlayEl.querySelector('[data-shape-name]');
+  if (shapeName) { const l = snap.layers[ui.shapeChannel]; shapeName.textContent = l?.hasUserSample ? l.sample : 'no sample loaded'; }
+  const sf = overlayEl.querySelector('[data-settings-folder]');
+  if (sf) sf.textContent = hasFolders() && snap.folder ? snap.folder.root : 'Not set';
+  const pl = overlayEl.querySelector('#presetlist');
+  if (pl) {
+    pl.replaceChildren();
+    if (!snap.presets.length) pl.append(el('div', 'empty', 'No presets saved yet.'));
+    for (const p of snap.presets) {
+      const row = el('div', 'frow presetrow');
+      const load = el('button', 'presetname', p.name);
+      load.onclick = () => {
+        const r = bridge.loadPreset(p.path);
+        if (r.status === 'ok') { closePresets(); if (!bridge.isLive) setToast('Preset loaded'); } else setToast(r.message || 'Could not load preset');
+      };
+      const del = el('em', '', '✕'); del.title = 'Delete';
+      del.onclick = (e) => { e.stopPropagation(); bridge.deletePreset(p.path); render(); };
+      row.append(load, del);
+      pl.append(row);
+    }
+  }
+}
 
 function render() {
-  app.innerHTML = `<div class="shell">${header()}<div class="content">${ui.tab === 'DETECT' ? detect() : ui.tab === 'SHAPE' ? shape() : exportScreen()}</div><div class="toast ${ui.toast ? 'show' : ''}">${ui.toast}</div></div>`;
-  applyNativeCapabilityLabels();
+  if (!mainEl) buildShell();
+  const snap = bridge.getSnapshot();
+  ui.selectedLayer = clamp(ui.selectedLayer, 0, snap.layers.length - 1);
+  mainEl.innerHTML = `
+    <div class="toprow">
+      <div class="kstack">${knobHTML('input', 'INPUT', snap)}${knobHTML('threshold', 'THRESH', snap)}${knobHTML('sens', 'SENS', snap)}</div>
+      ${scopeHTML(snap)}
+      <div class="kstack">${knobHTML('retrig', 'RETRIG', snap)}${knobHTML('mix', 'MIX', snap)}${knobHTML('output', 'OUTPUT', snap)}</div>
+      ${rangeCellHTML(snap)}
+    </div>
+    ${mainrowHTML(snap)}
+    ${boxrowHTML(snap)}`;
+  overlayEl.innerHTML = `${shapePopupHTML(snap)}${settingsPopupHTML()}${presetsPopupHTML()}`;
+  fillText(snap);
   bind();
+  updateBrowser(snap);
+  scopeW = scopeH = 0;
+  restartScope();
+  if (ui.shapeChannel >= 0) { cancelAnimationFrame(shapeGraphRaf); shapeGraphRaf = requestAnimationFrame(drawShapeGraph); }
 }
 
-function applyNativeCapabilityLabels() {
-  if (!bridge.isLive) return;
-
-  const disable = (selector, title) => document.querySelectorAll(selector).forEach((el) => {
-    el.disabled = true;
-    el.setAttribute('aria-disabled', 'true');
-    el.title = title;
-  });
-
-  const shapeTab = [...document.querySelectorAll('[data-tab]')].find((el) => el.dataset.tab === 'SHAPE');
-  if (shapeTab) {
-    shapeTab.disabled = true;
-    shapeTab.textContent = 'SHAPE · NEXT';
-    shapeTab.title = 'Native SHAPE DSP is not implemented in this build';
-  }
-
-  const learn = document.querySelector('[data-action="learn"]');
-  if (learn) {
-    learn.disabled = true;
-    learn.title = 'Native Learn Source is not implemented in this build';
-    const small = learn.querySelector('small');
-    if (small) small.textContent = 'NATIVE ENGINE · NEXT';
-  }
-
-  disable('[data-knob="offset"], [data-action="align-mode"]',
-    'Native alignment offset and analysis are not implemented in this build');
-  disable('[data-mode="Studio"]', 'This native detector currently runs in low-latency Live mode');
-
-  const editHint = document.querySelector('.hit-map .legend em');
-  if (editHint) editHint.textContent = 'LIVE DETECTION · EDITING NOT YET AVAILABLE';
-}
-
-let toastTimer = 0;
-function setToast(t) {
-  ui.toast = t; render();
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { ui.toast = ''; render(); }, 1700);
-}
+// --- Persistence / toast -----------------------------------------------------
 
 let saveTimer = 0;
 function persist() {
-  if (bridge.isLive) return; // host session owns plugin state
+  if (bridge.isLive) return;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     try { localStorage.setItem('drumshift.state', bridge.saveState()); } catch { /* denied/full */ }
   }, 400);
 }
 
-// --- File loading ----------------------------------------------------------
+let toastTimer = 0;
+function setToast(t) {
+  if (!toastEl) return;
+  toastEl.textContent = String(t ?? '');
+  toastEl.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
+}
 
+// --- Audio decode / load / import --------------------------------------------
+
+let audioCtx = null, auditionSrc = null;
+function ctx() { audioCtx = audioCtx || new AudioContext(); return audioCtx; }
+
+function playBuffer(samples, sampleRate) {
+  const c = ctx();
+  const buf = c.createBuffer(1, samples.length, sampleRate);
+  buf.copyToChannel(samples, 0);
+  try { auditionSrc?.stop(); } catch { /* already ended */ }
+  auditionSrc = c.createBufferSource();
+  auditionSrc.buffer = buf; auditionSrc.connect(c.destination); auditionSrc.start();
+}
+
+const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
 async function decodeFile(file) {
+  if (file.size > MAX_IMPORT_BYTES) return null;
   const buf = await file.arrayBuffer();
   try {
     const decoded = await ctx().decodeAudioData(buf.slice(0));
@@ -476,36 +772,20 @@ async function decodeFile(file) {
     return { samples, sampleRate: decoded.sampleRate };
   } catch {
     const wav = decodeWav(buf);
-    if (wav.ok) return { samples: wav.samples, sampleRate: wav.sampleRate };
-    return null;
+    return wav.ok ? { samples: wav.samples, sampleRate: wav.sampleRate } : null;
   }
-}
-
-async function loadSourceFile(file) {
-  const dec = await decodeFile(file);
-  if (!dec) { setToast(`Unsupported file: ${file.name}`); return; }
-  stopAudition();
-  ui.selected = null; ui.zoom = 1; ui.scroll = 0;
-  bridge.loadAudio(dec.samples, dec.sampleRate, file.name);
-  const first = bridge.getSnapshot().events.find((e) => e.decision !== 'rejected');
-  ui.selected = first?.eventId ?? null;
-  persist();
-  setToast(`${bridge.getSnapshot().events.filter((e) => e.decision !== 'rejected').length} hits detected in ${file.name}`);
 }
 
 async function importSampleFiles(files) {
   let ok = 0;
   for (const f of files) {
     const dec = await decodeFile(f);
-    if (dec) { bridge.addUserSample(f.name, dec.samples, dec.sampleRate); ok++; }
+    if (dec && bridge.addUserSample(f.name, dec.samples, dec.sampleRate).status === 'ok') ok++;
   }
-  ui.browserOpen = true;
   render();
-  setToast(ok ? `${ok} sample${ok > 1 ? 's' : ''} added to library` : 'No supported audio files');
+  setToast(ok ? `${ok} sample${ok > 1 ? 's' : ''} added` : 'No supported audio files');
 }
 
-// Drop a file straight onto a mixer card: import it and assign it to that
-// layer in one motion, instead of routing through the browser panel.
 async function importAndAssign(file, layerIndex) {
   const dec = await decodeFile(file);
   if (!dec) { setToast(`Unsupported file: ${file.name}`); return; }
@@ -513,389 +793,285 @@ async function importAndAssign(file, layerIndex) {
   if (added.status !== 'ok') { setToast(added.message || 'Could not add sample'); return; }
   const r = bridge.assignSampleToLayer(added.id, layerIndex);
   ui.selectedLayer = layerIndex;
-  if (r.status === 'ok') { persist(); render(); setToast(`${file.name} assigned to Layer ${layerIndex + 1}`); }
+  if (r.status === 'ok') { persist(); render(); if (!bridge.isLive) setToast(`${file.name} on channel ${layerIndex + 1}`); }
+  else setToast(r.message || 'Could not load sample');
 }
 
 function pickFile({ multiple = false, onpick }) {
   const input = document.createElement('input');
-  input.type = 'file';
-  input.multiple = multiple;
+  input.type = 'file'; input.multiple = multiple;
   input.accept = 'audio/*,.wav,.aif,.aiff,.flac,.mp3,.ogg';
   input.onchange = () => { if (input.files.length) onpick([...input.files]); };
   input.click();
 }
 
-// --- Downloads / drag-out --------------------------------------------------
+// --- Binding ------------------------------------------------------------------
 
-function download(bytes, filename, mime) {
-  const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
-  const a = document.createElement('a');
-  a.href = url; a.download = filename; a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 5000);
-}
-
-function currentMidi() {
-  const c = ui.cleanup;
-  return bridge.exportMidi({
-    minVelocity: c.minVelocity, minSpacingMs: c.minSpacingMs, quantize: c.quantize,
-    gridMs: c.gridMs, noteLengthMs: c.noteLengthMs, includeGhosts: c.includeGhosts,
-    filename: ui.filename || undefined
-  });
-}
-
-// --- Actions ---------------------------------------------------------------
-
-const PROFILE_CYCLE = ['Kick', 'Snare', 'Tom', 'Floor Tom', 'Percussion', 'Custom'];
-const AUDITION_CYCLE = ['blend', 'original', 'replacement', 'difference'];
-const ALIGN_CYCLE = ['Phase', 'Transient', 'Manual'];
-
-function actions(a, el) {
-  const snap = bridge.getSnapshot();
-  switch (a) {
-    case 'learn': {
-      if (!snap.hasAudio) { setToast('Load audio first'); break; }
-      const r = bridge.learn();
-      setToast(r.status === 'ok'
-        ? `Learned from ${r.candidateCount} candidates · ${Math.round(r.confidence * 100)}% confidence`
-        : r.message || 'Learn failed');
-      persist(); break;
-    }
-    case 'profile': {
-      const next = PROFILE_CYCLE[(PROFILE_CYCLE.indexOf(snap.profile) + 1) % PROFILE_CYCLE.length];
-      bridge.setProfile(next); persist(); render(); break;
-    }
-    case 'play': ui.playing ? stopAudition() : startAudition(); render(); break;
-    case 'audition-mode':
-      ui.auditionMode = AUDITION_CYCLE[(AUDITION_CYCLE.indexOf(ui.auditionMode) + 1) % AUDITION_CYCLE.length];
-      if (ui.playing) { stopAudition(); startAudition(); }
-      render(); break;
-    case 'align-mode': {
-      const next = ALIGN_CYCLE[(ALIGN_CYCLE.indexOf(snap.alignment.mode) + 1) % ALIGN_CYCLE.length];
-      bridge.setParameter('align.mode', next, { checkpoint: true }); persist(); render(); break;
-    }
-    case 'polarity':
-      bridge.setParameter('align.polarity', !snap.parameters['align.polarity'], { checkpoint: true });
-      persist(); render(); break;
-    case 'bypass':
-      bridge.setParameter('global.bypass', !snap.parameters['global.bypass']);
-      setToast(bridge.getSnapshot().parameters['global.bypass'] ? 'Bypassed' : 'Active'); break;
-    case 'drawer': ui.drawer = !ui.drawer; render(); break;
-    case 'undo': { const r = bridge.undo(); setToast(r.status === 'ok' ? `Undo: ${r.label}` : 'Nothing to undo'); persist(); break; }
-    case 'redo': { const r = bridge.redo(); setToast(r.status === 'ok' ? `Redo: ${r.label}` : 'Nothing to redo'); persist(); break; }
-    case 'ab': setToast('A/B snapshots arrive with host integration'); break;
-    case 'load-audio':
-      if (bridge.isLive) { setToast('The plugin listens to the track it sits on'); break; }
-      pickFile({ onpick: (f) => loadSourceFile(f[0]) }); break;
-    case 'load-demo': {
-      stopAudition();
-      const take = generateSnareTake({ sampleRate: 48000, durationSec: 5, bpm: 120 });
-      bridge.loadAudio(take.samples, take.sampleRate, 'Demo Snare Take', take.bpm);
-      ui.selected = bridge.getSnapshot().events.find((e) => e.decision !== 'rejected')?.eventId ?? null;
-      ui.zoom = 1; ui.scroll = 0;
-      render(); setToast('Demo take loaded — try LEARN SOURCE');
-      break;
-    }
-    case 'settings':
-      if (bridge.isLive) bridge.openSettings();
-      else setToast('Audio settings live in your DAW or system output');
-      break;
-    case 'pick-folder':
-      if (bridge.isLive) bridge.pickSampleFolder();
-      else pickFile({ multiple: true, onpick: importSampleFiles });
-      break;
-    case 'add-samples':
-      if (bridge.isLive) bridge.requestUserSamples(ui.selectedLayer);
-      else pickFile({ multiple: true, onpick: importSampleFiles });
-      break;
-    case 'clear-layer-sample': {
-      const idx = el?.dataset.layer != null ? +el.dataset.layer : ui.selectedLayer;
-      bridge.clearLayerSample(idx); persist(); render(); break;
-    }
-    case 'frequencyFocus':
-      bridge.setFrequencyFocus({ enabled: !snap.focus.enabled }); persist(); render(); break;
-    case 'focusListen': {
-      // Audition the focus band: filtered original around the band edges.
-      ui.focusListen = !ui.focusListen;
-      if (bridge.isLive) { ui.focusListen = false; setToast('Frequency Focus arrives in the native detector next'); break; }
-      if (ui.focusListen && snap.hasAudio) {
-        stopAudition();
-        const f = bridge.getSnapshot().focus;
-        import('./engine/shape.js').then(({ filterShape }) => {
-          const band = filterShape(bridge.audio.samples, snap.audio.sampleRate, {
-            hp: Math.max(20, f.hz - f.width), lp: f.hz + f.width
-          });
-          const src = playBuffer(band, snap.audio.sampleRate, () => { ui.focusListen = false; render(); });
-          playingSource = src;
-        });
-      } else stopAudition();
-      render(); break;
-    }
-    case 'zoomin': ui.zoom = clamp(ui.zoom * 1.5, 1, 16); render(); break;
-    case 'zoomout': ui.zoom = clamp(ui.zoom / 1.5, 1, 16); if (ui.zoom === 1) ui.scroll = 0; render(); break;
-    case 'export-midi': {
-      const r = currentMidi();
-      if (r.status !== 'ok') { setToast('Load audio first'); break; }
-      download(r.bytes, r.filename, 'audio/midi');
-      setToast(`Exported ${r.eventCount} events to ${r.filename}`);
-      break;
-    }
-    case 'export-audio': {
-      const r = bridge.exportAudio(ui.auditionMode);
-      if (r.status !== 'ok') { setToast('Load audio first'); break; }
-      download(r.bytes, r.filename, 'audio/wav');
-      setToast(`Rendered ${ui.auditionMode} bus to WAV`);
-      break;
-    }
-  }
-}
-
-// --- Binding ---------------------------------------------------------------
-
-function bindKnob(k, getVal, setVal, min, max, step, fineStep, format) {
-  // During a gesture the knob paints itself in place — a full render would
-  // destroy the element mid-drag and kill pointer capture. The whole page
-  // re-renders once on commit (gesture end / short keyboard pause).
+// Shared rotary behaviour: drag (Shift = fine), wheel, double-click to reset,
+// arrow keys when focused.
+function bindKnob(k, getVal, setVal, min, max, format, def, { onLive, onCommit } = {}) {
+  const readout = k.parentElement?.querySelector('b, .tuneval');
   const paint = (v) => {
-    k.style.setProperty('--angle', `${-135 + ((v - min) / (max - min)) * 270}deg`);
-    const shown = format(v);
-    k.setAttribute('aria-valuenow', shown);
-    const strong = k.parentElement?.querySelector('.knob-copy strong');
-    if (strong) strong.textContent = shown + (format.unit || '');
-  };
-  const refocusSel = k.dataset.knob ? `[data-knob="${k.dataset.knob}"]` : `[data-shape="${k.dataset.shape}"]`;
-  const commit = (refocus) => {
-    persist(); render();
-    if (refocus) document.querySelector(refocusSel)?.focus?.();
+    k.style.setProperty('--a', `${-135 + ((v - min) / (max - min)) * 270}deg`);
+    k.setAttribute('aria-valuenow', String(Math.round(v * 100) / 100));
+    if (readout) readout.textContent = format(v);
   };
   let commitTimer = 0;
-  const move = (d) => {
-    markInteraction();
-    const v = clamp(getVal() + d, min, max);
-    setVal(v); paint(v);
-    clearTimeout(commitTimer);
-    commitTimer = setTimeout(() => commit(true), 450);
-  };
-  k.onkeydown = (e) => {
-    if (e.key === 'ArrowUp' || e.key === 'ArrowRight') { e.preventDefault(); move(e.shiftKey ? fineStep : step); }
-    if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') { e.preventDefault(); move(e.shiftKey ? -fineStep : -step); }
-  };
-  k.onwheel = (e) => { e.preventDefault(); move(e.deltaY < 0 ? step : -step); };
+  const commit = () => { clearTimeout(commitTimer); onCommit?.(); persist(); render(); };
+  const setLive = (v) => { markInteraction(); setVal(v); paint(v); onLive?.(v); clearTimeout(commitTimer); commitTimer = setTimeout(commit, 600); };
   let dragY = null, dragStart = 0;
-  k.onpointerdown = (e) => {
-    markInteraction(); gestureActive = true;
-    dragY = e.clientY; dragStart = getVal();
-    k.setPointerCapture(e.pointerId);
-  };
-  k.onpointermove = (e) => {
-    if (dragY == null) return;
-    markInteraction();
-    const dv = (dragY - e.clientY) / 150 * (max - min) * (e.shiftKey ? 0.1 : 1);
-    const v = clamp(dragStart + dv, min, max);
-    setVal(v); paint(v);
-  };
-  k.onpointerup = () => {
-    if (dragY == null) { gestureActive = false; return; }
-    dragY = null; gestureActive = false;
-    commit(false);
-  };
+  k.onpointerdown = (e) => { markInteraction(); gestureActive = true; dragY = e.clientY; dragStart = getVal(); k.setPointerCapture(e.pointerId); k.classList.add('dragging'); e.stopPropagation(); };
+  k.onpointermove = (e) => { if (dragY == null) return; const dv = (dragY - e.clientY) / 150 * (max - min) * (e.shiftKey ? 0.1 : 1); setLive(clamp(dragStart + dv, min, max)); };
+  k.onpointerup = () => { k.classList.remove('dragging'); if (dragY == null) { gestureActive = false; return; } dragY = null; gestureActive = false; commit(); };
   k.onpointercancel = k.onpointerup;
+  k.onwheel = (e) => { e.preventDefault(); setLive(clamp(getVal() + (e.deltaY < 0 ? 1 : -1) * (max - min) / (e.shiftKey ? 500 : 100), min, max)); };
+  k.ondblclick = (e) => { e.stopPropagation(); setLive(def); commit(); };
+  k.onkeydown = (e) => {
+    const step = (max - min) / (e.shiftKey ? 200 : 50);
+    if (e.key === 'ArrowUp' || e.key === 'ArrowRight') { e.preventDefault(); setLive(clamp(getVal() + step, min, max)); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') { e.preventDefault(); setLive(clamp(getVal() - step, min, max)); }
+  };
+}
+
+function bindFader(node, getVal, setVal, min, max, format) {
+  const handle = node.querySelector('b');
+  const plate = node.closest('.strip')?.querySelector('[data-plate]');
+  const paint = (v) => { handle.style.top = `${(1 - (v - min) / (max - min)) * 100}%`; if (plate) plate.textContent = format(v); };
+  let commitTimer = 0;
+  const commit = () => { clearTimeout(commitTimer); persist(); render(); };
+  const setLive = (v) => { markInteraction(); setVal(v); paint(v); clearTimeout(commitTimer); commitTimer = setTimeout(commit, 600); };
+  let dragY = null, dragStart = 0, trackH = 0;
+  handle.onpointerdown = (e) => { markInteraction(); gestureActive = true; dragY = e.clientY; dragStart = getVal(); trackH = node.clientHeight || 60; handle.setPointerCapture(e.pointerId); e.preventDefault(); e.stopPropagation(); };
+  handle.onpointermove = (e) => { if (dragY == null) return; const dv = -((e.clientY - dragY) / trackH) * (max - min) * (e.shiftKey ? 0.2 : 1); setLive(clamp(dragStart + dv, min, max)); };
+  handle.onpointerup = () => { if (dragY == null) { gestureActive = false; return; } dragY = null; gestureActive = false; commit(); };
+  handle.onpointercancel = handle.onpointerup;
+  node.onwheel = (e) => { e.preventDefault(); setLive(clamp(getVal() + (e.deltaY < 0 ? 0.5 : -0.5), min, max)); };
+  handle.ondblclick = (e) => { e.stopPropagation(); setLive(0); commit(); };
+  paint(getVal());
+}
+
+function bindRange() {
+  const band = document.getElementById('freqband');
+  if (!band) return;
+  const lo = band.querySelector('[data-freq="lo"]'), hi = band.querySelector('[data-freq="hi"]');
+  const fill = document.getElementById('freqfill');
+  const loVal = document.getElementById('freqLoVal'), hiVal = document.getElementById('freqHiVal');
+  const stateEl = document.getElementById('rangestate');
+  const minGap = hzToPct(F_MIN * 1.26);                 // a third of an octave, as the engine enforces
+  const read = () => ({ lp: parseFloat(lo.style.left), hp: parseFloat(hi.style.left) });
+  const paint = () => {
+    const { lp, hp } = read();
+    fill.style.left = `${lp}%`; fill.style.width = `${hp - lp}%`;
+    const l = pctToHz(lp), h = pctToHz(hp);
+    loVal.textContent = fmtHz(l); hiVal.textContent = fmtHz(h);
+    const open = rangeOpen(l, h);
+    stateEl.textContent = open ? 'FULL RANGE' : 'FILTERED';
+    stateEl.classList.toggle('on', !open);
+  };
+  const send = () => { const { lp, hp } = read(); bridge.setDetectRange({ lo: lp <= 0.05 ? F_MIN : pctToHz(lp), hi: hp >= 99.95 ? F_MAX : pctToHz(hp) }); };
+  const commit = () => { send(); persist(); render(); };
+  const makeDraggable = (handle, isLo) => {
+    let dragging = false;
+    handle.onpointerdown = (e) => { dragging = true; markInteraction(); gestureActive = true; handle.setPointerCapture(e.pointerId); e.stopPropagation(); };
+    handle.onpointermove = (e) => {
+      if (!dragging) return;
+      markInteraction();
+      const r = band.getBoundingClientRect();
+      let pct = clamp(((e.clientX - r.left) / r.width) * 100, 0, 100);
+      const { lp, hp } = read();
+      pct = isLo ? Math.min(pct, hp - minGap) : Math.max(pct, lp + minGap);
+      handle.style.left = `${pct}%`;
+      paint(); send();
+    };
+    handle.onpointerup = () => { if (!dragging) return; dragging = false; gestureActive = false; commit(); };
+    handle.onpointercancel = handle.onpointerup;
+  };
+  makeDraggable(lo, true); makeDraggable(hi, false);
+  band.parentElement.ondblclick = () => { lo.style.left = '0%'; hi.style.left = '100%'; paint(); commit(); };
+}
+
+function bindThreshold() {
+  const scope = document.querySelector('.scope');
+  const line = document.getElementById('threshline');
+  if (!scope || !line) return;
+  const tag = document.getElementById('threshtag');
+  const cfg = KNOB_DEFS.threshold;
+  let dragging = false;
+  const commit = () => { persist(); render(); };
+  const apply = (db) => {
+    line.style.top = `${threshToTop(db)}%`;
+    if (tag) tag.textContent = `${Math.round(db)} dB`;
+    bridge.setParameter(cfg.id, db);
+    const knob = document.querySelector('[data-knob="threshold"]');
+    if (knob) {
+      knob.style.setProperty('--a', `${-135 + ((db - cfg.min) / (cfg.max - cfg.min)) * 270}deg`);
+      const readout = knob.parentElement?.querySelector('b');
+      if (readout) readout.textContent = fmtKnob(cfg, db);
+    }
+  };
+  line.onpointerdown = (e) => { dragging = true; markInteraction(); gestureActive = true; line.setPointerCapture(e.pointerId); line.classList.add('dragging'); e.preventDefault(); };
+  line.onpointermove = (e) => {
+    if (!dragging) return;
+    markInteraction();
+    const r = scope.getBoundingClientRect();
+    apply(topToThresh(((e.clientY - r.top) / r.height) * 100));
+  };
+  line.onpointerup = () => { line.classList.remove('dragging'); if (!dragging) return; dragging = false; gestureActive = false; commit(); };
+  line.onpointercancel = line.onpointerup;
+  line.ondblclick = (e) => { e.stopPropagation(); apply(cfg.def); commit(); };
+}
+
+function setLayerParam(i, key, value, linked) {
+  const n = bridge.getSnapshot().layers.length;
+  if (linked) for (let j = 0; j < n; j++) bridge.setParameter(`layer${j + 1}.${key}`, value);
+  else bridge.setParameter(`layer${i + 1}.${key}`, value);
 }
 
 function bind() {
-  document.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => { ui.tab = b.dataset.tab; ui.drawer = false; render(); });
-  document.querySelectorAll('[data-mode]').forEach((b) => b.onclick = () => { bridge.setParameter('detect.mode', b.dataset.mode); persist(); render(); });
-  document.querySelectorAll('[data-rack]').forEach((b) => b.onclick = (e) => { e.stopPropagation(); ui.browserOpen = b.dataset.rack === 'samples'; render(); });
-  document.querySelectorAll('[data-select-layer]').forEach((b) => b.onclick = () => { ui.selectedLayer = +b.dataset.selectLayer; render(); });
-  document.querySelectorAll('[data-assign-sample]').forEach((b) => b.onclick = (e) => {
-    e.stopPropagation();
-    const r = bridge.assignSampleToLayer(b.dataset.assignSample, ui.selectedLayer);
-    if (r.status === 'ok') { persist(); render(); setToast(`${r.name} assigned to Layer ${ui.selectedLayer + 1}`); }
+  mainEl.querySelectorAll('[data-knob]').forEach((k) => {
+    const key = k.dataset.knob, cfg = KNOB_DEFS[key];
+    const line = key === 'threshold' ? () => document.getElementById('threshline') : null;
+    bindKnob(k,
+      () => bridge.getSnapshot().parameters[cfg.id] * (cfg.scale || 1),
+      (v) => bridge.setParameter(cfg.id, v / (cfg.scale || 1)),
+      cfg.min, cfg.max, (v) => fmtKnob(cfg, v), cfg.def,
+      line ? { onLive: (v) => { const l = line(); if (l) { l.style.top = `${threshToTop(v)}%`; const t = document.getElementById('threshtag'); if (t) t.textContent = `${Math.round(v)} dB`; } } } : {});
   });
-  document.querySelectorAll('[data-audition]').forEach((b) => b.onclick = (e) => {
-    e.stopPropagation();
-    const smp = bridge.getUserSample(b.dataset.audition);
-    if (smp?.samples) playBuffer(smp.samples, smp.sampleRate);
-    else if (bridge.isLive) bridge.auditionById(b.dataset.audition);
+
+  mainEl.querySelectorAll('[data-layer-tune]').forEach((k) => {
+    const i = +k.dataset.layerTune;
+    bindKnob(k, () => bridge.getSnapshot().layers[i].tune, (v) => setLayerParam(i, 'tune', Math.round(v), ui.linkTune), -12, 12,
+      (v) => `${Math.round(v) > 0 ? '+' : ''}${Math.round(v)}st`, 0);
   });
-  document.querySelectorAll('[data-audition-path]').forEach((b) => b.onclick = (e) => {
-    e.stopPropagation();
-    bridge.auditionPath?.(b.dataset.auditionPath);
-  });
-  document.querySelectorAll('[data-use-path]').forEach((b) => b.onclick = (e) => {
-    e.stopPropagation();
-    bridge.useFolderFile?.(b.dataset.usePath, ui.selectedLayer);
-    setToast(`Loading into Layer ${ui.selectedLayer + 1}…`);
-  });
-  document.querySelectorAll('[data-audition-rr]').forEach((b) => b.onclick = () => {
-    const snap = bridge.getSnapshot();
-    const l = snap.layers[ui.selectedLayer];
-    if (l.hasUserSample) {
-      const buf = bridge.layers[ui.selectedLayer].buffer;
-      if (buf) playBuffer(buf, snap.hasAudio ? snap.audio.sampleRate : 48000);
-      else if (bridge.isLive) bridge.auditionLayer(ui.selectedLayer);
-      return;
-    }
-    const sr = ctx().sampleRate;
-    playBuffer(getVoice(l.role, +b.dataset.auditionRr, sr), sr);
-  });
-  document.querySelectorAll('[data-sample-search]').forEach((i) => i.oninput = () => {
-    ui.sampleQuery = i.value;
-    const results = document.querySelectorAll('.quick-results');
-    render();
-    const inp = document.querySelector('[data-sample-search]');
-    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
-    void results;
-  });
-  document.querySelectorAll('[data-width]').forEach((b) => b.onclick = () => { bridge.setFrequencyFocus({ width: +b.dataset.width }); persist(); render(); });
-  document.querySelectorAll('[data-focus-hz]').forEach((i) => {
-    // Update the readout in place while dragging; re-render on release so the
-    // slider element survives its own gesture.
-    i.oninput = () => {
-      markInteraction(); gestureActive = true;
-      bridge.setFrequencyFocus({ hz: +i.value });
-      const strong = i.parentElement?.querySelector('strong');
-      if (strong) strong.innerHTML = `${i.value}<small> Hz</small>`;
-    };
-    i.onchange = () => { gestureActive = false; persist(); render(); };
-  });
-  document.querySelectorAll('[data-shape-target]').forEach((b) => b.onclick = () => { bridge.setShape('target', b.dataset.shapeTarget, { checkpoint: true }); persist(); render(); });
-  document.querySelectorAll('[data-hit]').forEach((b) => b.onclick = (e) => { e.stopPropagation(); ui.selected = b.dataset.hit; render(); });
-  document.querySelectorAll('[data-solo]').forEach((b) => b.onclick = (e) => {
-    e.stopPropagation();
-    const i = +b.dataset.solo;
-    bridge.setParameter(`layer${i + 1}.solo`, !bridge.getSnapshot().layers[i].solo);
+
+  const toggle = (attr, key, linkedFn) => mainEl.querySelectorAll(`[${attr}]`).forEach((b) => b.onclick = (e) => {
+    e.stopPropagation(); markInteraction();
+    const i = +b.getAttribute(attr);
+    setLayerParam(i, key, !bridge.getSnapshot().layers[i][key], linkedFn?.());
     persist(); render();
   });
-  document.querySelectorAll('[data-mute]').forEach((b) => b.onclick = (e) => {
-    e.stopPropagation();
-    const i = +b.dataset.mute;
-    bridge.setParameter(`layer${i + 1}.mute`, !bridge.getSnapshot().layers[i].mute);
+  toggle('data-layer-phase', 'phase', () => ui.linkPhase);
+  toggle('data-layer-mute', 'mute');
+  toggle('data-layer-solo', 'solo');
+
+  mainEl.querySelectorAll('[data-fader]').forEach((node) => {
+    const i = +node.dataset.fader;
+    bindFader(node, () => bridge.getSnapshot().layers[i].gain, (v) => bridge.setParameter(`layer${i + 1}.gain`, v), -60, 12, fmtDb);
+  });
+
+  bindRange();
+  bindThreshold();
+
+  mainEl.querySelectorAll('[data-select-layer]').forEach((node) => node.onclick = (e) => {
+    if (e.target.closest('[data-layer-tune],[data-layer-phase],[data-layer-mute],[data-layer-solo],[data-fader],[data-clear-layer]')) return;
+    const i = +node.dataset.selectLayer;
+    if (i === ui.selectedLayer) return;
+    ui.selectedLayer = i;
+    mainEl.querySelectorAll('[data-select-layer]').forEach((n) => n.classList.toggle('active', +n.dataset.selectLayer === i));
+    updateBrowser();
+  });
+  mainEl.querySelectorAll('[data-clear-layer]').forEach((b) => b.onclick = (e) => {
+    e.stopPropagation(); markInteraction();
+    bridge.clearLayerSample(+b.dataset.clearLayer);
     persist(); render();
   });
-  document.querySelectorAll('[data-cleanup]').forEach((b) => b.onclick = () => {
-    const k = b.dataset.cleanup, c = ui.cleanup;
-    if (k === 'includeGhosts') c.includeGhosts = !c.includeGhosts;
-    else if (k === 'quantize') c.quantize = c.quantize >= 1 ? 0 : +(c.quantize + 0.25).toFixed(2);
-    else if (k === 'minVelocity') c.minVelocity = c.minVelocity >= 40 ? 1 : c.minVelocity + (c.minVelocity === 1 ? 9 : 10);
-    else if (k === 'minSpacingMs') c.minSpacingMs = c.minSpacingMs >= 60 ? 0 : c.minSpacingMs + 20;
-    else if (k === 'noteLengthMs') c.noteLengthMs = c.noteLengthMs >= 200 ? 40 : c.noteLengthMs + 40;
-    render();
-  });
-  document.querySelectorAll('[data-input="filename"]').forEach((inp) => inp.onchange = () => { ui.filename = inp.value; });
-
-  document.querySelectorAll('[data-action]').forEach((b) => {
-    b.onclick = (e) => { e.stopPropagation(); actions(b.dataset.action, b); };
-    if (b.dataset.action === 'drag-midi') {
-      b.ondragstart = (e) => {
-        const r = currentMidi();
-        if (r.status !== 'ok') return;
-        const url = URL.createObjectURL(new Blob([r.bytes], { type: 'audio/midi' }));
-        e.dataTransfer.setData('DownloadURL', `audio/midi:${r.filename}:${url}`);
-        e.dataTransfer.setData('text/plain', r.filename);
-        e.dataTransfer.effectAllowed = 'copy';
-      };
-    }
-  });
-
-  // Host-parameter knobs.
-  document.querySelectorAll('[data-knob]').forEach((k) => {
-    const kp = KNOB_PARAMS[k.dataset.knob];
-    if (!kp) return;
-    const p = PARAMETERS.find((x) => x.id === kp.id);
-    const fmt = (v) => kp.scale === 100 ? String(Math.round(v)) : v.toFixed(1);
-    fmt.unit = kp.unit;
-    bindKnob(k,
-      () => bridge.getSnapshot().parameters[kp.id] * kp.scale,
-      (v) => bridge.setParameter(kp.id, v / kp.scale),
-      p.min * kp.scale, p.max * kp.scale, 1, 0.1, fmt);
-    k.ondblclick = () => { bridge.setParameter(kp.id, p.default, { checkpoint: true }); persist(); render(); };
-  });
-
-  // SHAPE knobs.
-  document.querySelectorAll('[data-shape]').forEach((k) => {
-    const path = k.dataset.shape;
-    const cfg = SHAPE_KNOBS[path];
-    if (!cfg) return;
-    const fmt = (v) => cfg.unit === ' dB' ? v.toFixed(1) : String(Math.round(v));
-    fmt.unit = cfg.unit;
-    bindKnob(k,
-      () => shapeValue(bridge.getSnapshot(), path),
-      (v) => bridge.setShape(path, v),
-      cfg.min, cfg.max, cfg.step, cfg.step / 10, fmt);
-  });
-
-  // Hit map surface: double-click adds; Ctrl+wheel zooms; Shift+wheel pans.
-  const wf = document.querySelector('.waveform');
-  if (wf) {
-    wf.ondblclick = (e) => {
-      const snap = bridge.getSnapshot();
-      if (!snap.hasAudio) { actions('load-audio'); return; }
-      const rect = wf.getBoundingClientRect();
-      const range = visibleRange(snap);
-      const pos = Math.round(range.start + ((e.clientX - rect.left) / rect.width) * range.width);
-      const r = bridge.addManualHit(pos, 100);
-      if (r.status === 'ok') { ui.selected = r.eventId; persist(); setToast('Manual hit added'); }
+  mainEl.querySelectorAll('.box[data-select-layer]').forEach((box) => {
+    const i = +box.dataset.selectLayer;
+    box.ondblclick = (e) => {
+      if (e.target.closest('[data-clear-layer]')) return;
+      e.stopPropagation();
+      ui.shapeChannel = i; ui.shapeHighlight = null; render();
     };
-    wf.onwheel = (e) => {
-      if (!e.ctrlKey && !e.shiftKey) return;
-      e.preventDefault();
-      if (e.ctrlKey) ui.zoom = clamp(ui.zoom * (e.deltaY < 0 ? 1.25 : 0.8), 1, 16);
-      else ui.scroll = clamp(ui.scroll + (e.deltaY > 0 ? 0.06 : -0.06) / ui.zoom * 4, 0, 1);
-      if (ui.zoom === 1) ui.scroll = 0;
+    // Hold the gesture for the whole hover so a host-driven re-render can
+    // never replace the drop target out from under the drop.
+    box.ondragover = (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; markInteraction(); gestureActive = true; box.classList.add('dragover'); };
+    box.ondragleave = () => { box.classList.remove('dragover'); };
+    box.ondrop = async (e) => {
+      e.preventDefault(); gestureActive = false; markInteraction(); box.classList.remove('dragover');
+      document.body.classList.remove('dragging-sample');
+      const files = [...(e.dataTransfer?.files || [])];
+      if (files.length) { await importAndAssign(files[0], i); return; }
+      const path = e.dataTransfer.getData('text/x-ds-path');
+      const sampleId = e.dataTransfer.getData('text/x-ds-sample');
+      const row = [...flistEl.querySelectorAll('.frow')].find((r) => (path && r.dataset.path === path) || (sampleId && r.dataset.sample === sampleId));
+      if (row) await loadRowToLayer(row, i);
       render();
     };
+  });
+
+  mainEl.querySelector('[data-action="link-tune"]').onclick = () => { ui.linkTune = !ui.linkTune; render(); };
+  mainEl.querySelector('[data-action="link-phase"]').onclick = () => { ui.linkPhase = !ui.linkPhase; render(); };
+
+  overlayEl.querySelectorAll('[data-shape-knob]').forEach((k) => {
+    const key = k.dataset.shapeKnob, cfg = SHAPE_LAYER_KNOBS[key], i = ui.shapeChannel;
+    const highlightFor = key === 'dynamics' ? 'dynamics' : key === 'velocity' ? 'velocity' : 'shape';
+    bindKnob(k, () => bridge.getSnapshot().layers[i][key], (v) => bridge.setParameter(`layer${i + 1}.${key}`, v),
+      cfg.min, cfg.max, (v) => shapeReadout(key, v), SHAPE_DEFAULTS[key],
+      { onLive: () => { ui.shapeHighlight = highlightFor; }, onCommit: () => { ui.shapeHighlight = null; } });
+  });
+  const closeOn = (veilId, action, fn) => {
+    const veil = document.getElementById(veilId);
+    if (veil) veil.onclick = (e) => { if (e.target === veil) fn(); };
+    const btn = overlayEl.querySelector(`[data-action="${action}"]`);
+    if (btn) btn.onclick = fn;
+  };
+  closeOn('shapeveil', 'close-shape', closeShape);
+  closeOn('settingsveil', 'close-settings', closeSettings);
+  closeOn('presetsveil', 'close-presets', closePresets);
+
+  const pickSettings = overlayEl.querySelector('[data-action="pick-folder-settings"]');
+  if (pickSettings) pickSettings.onclick = () => {
+    markInteraction();
+    if (hasFolders()) bridge.pickSampleFolder();
+    else pickFile({ multiple: true, onpick: importSampleFiles });
+  };
+  const audioBtn = overlayEl.querySelector('[data-action="audio-settings"]');
+  if (audioBtn) audioBtn.onclick = () => bridge.openSettings?.();
+
+  const savePreset = overlayEl.querySelector('[data-action="save-preset"]');
+  if (savePreset) {
+    const input = document.getElementById('presetNameInput');
+    const save = () => {
+      // Letters, numbers, spaces, dash and underscore only, up to 48 characters.
+      const name = (input?.value || '').replace(/[^\p{L}\p{N} _-]/gu, '').trim().slice(0, 48);
+      if (!name) { setToast('Name the preset first'); return; }
+      const r = bridge.savePreset(name);
+      if (r.status === 'ok') { if (!bridge.isLive) setToast(`Saved preset "${name}"`); render(); }
+      else setToast(r.message || 'Could not save preset');
+    };
+    savePreset.onclick = save;
+    input.onkeydown = (e) => { if (e.key === 'Enter') save(); e.stopPropagation(); };
+    input.focus();
   }
 }
 
-// Global keyboard — spec Appendix C.
 document.addEventListener('keydown', (e) => {
-  if (['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
-  const snap = bridge.getSnapshot();
-  const events = snap.events;
-  const idx = events.findIndex((ev) => ev.eventId === ui.selected);
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-    e.preventDefault();
-    actions(e.shiftKey ? 'redo' : 'undo');
+  if (e.key === 'Escape') {
+    if (ui.shapeChannel >= 0) closeShape();
+    else if (ui.settingsOpen) closeSettings();
+    else if (ui.presetsOpen) closePresets();
     return;
   }
-  const onKnob = e.target.matches?.('[data-knob],[data-shape]');
-  if (e.key === 'ArrowRight' && !onKnob) {
-    if (events.length) { ui.selected = events[clamp(idx + 1, 0, events.length - 1)].eventId; render(); }
-  } else if (e.key === 'ArrowLeft' && !onKnob) {
-    if (events.length) { ui.selected = events[clamp(idx < 0 ? 0 : idx - 1, 0, events.length - 1)].eventId; render(); }
-  } else if (e.key === 'a' && ui.selected) {
-    bridge.acceptHit(ui.selected); persist(); setToast('Hit accepted');
-  } else if ((e.key === 'r' || e.key === 'Delete') && ui.selected) {
-    const ev = events[idx];
-    if (ev && ev.classification === 'manual') { bridge.removeHit(ui.selected); ui.selected = null; setToast('Manual hit removed'); }
-    else { bridge.rejectHit(ui.selected); setToast('Hit rejected'); }
-    persist();
-  } else if (e.key === 'g' && ui.selected) {
-    bridge.markGhost(ui.selected); persist(); setToast('Marked ghost note');
-  } else if (e.key === ' ' && ui.tab === 'DETECT') {
-    e.preventDefault(); actions('play');
-  }
+  // Browser keys work from anywhere on the surface unless a field or a
+  // control that uses the same keys has focus.
+  const t = e.target;
+  if (t.closest?.('input, button, .knob, .flist') || ui.shapeChannel >= 0 || ui.settingsOpen || ui.presetsOpen) return;
+  if (['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(e.key)) browserKey(e);
 });
 
-// Drag & drop: a file dropped directly on a mixer card loads and assigns it
-// to that layer; on the browser/rack it imports to the library; over the hit
-// map it loads as source (offline) or is treated as sample import (plugin,
-// since the source there is always the live track input).
-window.addEventListener('dragover', (e) => { e.preventDefault(); });
+window.addEventListener('dragover', (e) => e.preventDefault());
 window.addEventListener('drop', (e) => {
   e.preventDefault();
+  gestureActive = false;
+  document.body.classList.remove('dragging-sample');
   const files = [...(e.dataTransfer?.files || [])];
   if (!files.length) return;
-  const layerCard = e.target.closest?.('.layer[data-select-layer]');
-  if (layerCard) { importAndAssign(files[0], +layerCard.dataset.selectLayer); return; }
-  if (bridge.isLive) { importSampleFiles(files); return; }
-  const overBrowser = e.target.closest?.('.layer-rack, .browser');
-  if (overBrowser) importSampleFiles(files);
-  else if (files.length > 1) importSampleFiles(files);
-  else loadSourceFile(files[0]);
+  if (e.target.closest?.('.box[data-select-layer]')) return; // handled by the box's own drop
+  if (bridge.isLive) { setToast('Drop the file on a channel to load it'); return; }
+  importSampleFiles(files);
 });
 
-// --- Boot (ships empty; restores parameters from the previous session) -----
+// --- Boot ---------------------------------------------------------------------
 
 function boot() {
   if (!bridge.isLive) {
@@ -907,7 +1083,6 @@ function boot() {
   render();
 }
 
-// QA/debug hook (also used by automated checks).
-window.__drumshift = { bridge, loadSourceFile, importSampleFiles, ui, render };
+window.__drumshift = { bridge, importSampleFiles, ui, render };
 
 boot();

@@ -22,28 +22,27 @@ private:
     std::optional<juce::WebBrowserComponent::Resource> getResource (const juce::String& url);
     void handleSetParam (const juce::var& payload);
     void handleLoadSample (const juce::var& payload);
-    void handlePickSamples (const juce::var& payload);
-    void handleAssignSample (const juce::var& payload);
+    void handleSearch (const juce::var& payload);
+    void toast (const juce::String& text);
+    void pushState();
     void handlePickFolder();
+    void handleOpenDir (const juce::var& payload);
+    static juce::File defaultSampleFolder();
+    juce::File currentOrDefaultFolder();
     void handleUseFile (const juce::var& payload);
     void handleAuditionPath (const juce::var& payload);
-    void handleAuditionId (const juce::var& payload);
     bool loadFileMono (const juce::File&, std::vector<float>& out) const;
-    void scanAndSendFolder (const juce::File& root);
+    void listDirectory (const juce::File& dir);
     juce::var buildStateFrame (bool includeAll);
+    static juce::File presetsFolder();
+    void handleSavePreset (const juce::var& payload);
+    void handleLoadPreset (const juce::var& payload);
+    void handleDeletePreset (const juce::var& payload);
+    void sendPresetList();
 
     DrumshiftProcessor& proc;
     std::unique_ptr<juce::WebBrowserComponent> web;
     std::unique_ptr<juce::FileChooser> sampleChooser;
-    struct LoadedSample
-    {
-        juce::String id, name;
-        std::vector<float> samples;
-        double sampleRate = 48000.0;
-    };
-    std::vector<LoadedSample> sampleLibrary;
-    int nextSampleId = 1;
-
     int64_t lastHitSent = 0;
     int64_t lastPeakSent = 0;
     bool pageReady = false;
