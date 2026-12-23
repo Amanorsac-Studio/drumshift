@@ -204,6 +204,24 @@ int main()
     }
 
    #if DRUMSHIFT_LICENSING
+    // A genuine licence for another Amanorsac app must not open this one.
+    {
+        using namespace amanorsacstudio::licensecrypto;
+        auto proof = [] (const char* app)
+        {
+            auto* o = new DynamicObject();
+            o->setProperty ("deviceKey", "this-device"); o->setProperty ("licenseKey", "KEY-1");
+            if (app != nullptr) o->setProperty ("app", app);
+            return var (o);
+        };
+        CHECK (matchProof (proof ("drumshift"), "this-device", "KEY-1") == ProofMatch::ok, "licence: a DRUMSHIFT key is accepted");
+        CHECK (matchProof (proof ("nebulatide"), "this-device", "KEY-1") == ProofMatch::notForThisApp, "licence: another app's key is refused");
+        CHECK (matchProof (proof (nullptr), "this-device", "KEY-1") == ProofMatch::notForThisApp, "licence: a proof that names no app is refused");
+        CHECK (matchProof (proof ("drumshift"), "other-device", "KEY-1") == ProofMatch::notForThisDeviceOrKey, "licence: another computer's proof is refused");
+        CHECK (matchProof (proof ("drumshift"), "this-device", "KEY-2") == ProofMatch::notForThisDeviceOrKey, "licence: a proof for another key is refused");
+        CHECK (matchProof (var(), "this-device", "KEY-1") == ProofMatch::notForThisDeviceOrKey, "licence: an unverified proof is refused");
+    }
+
     // The licence gate: an unlicensed plug-in passes its input through and
     // triggers nothing. (Skipped on a machine that holds a real licence.)
     {

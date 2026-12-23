@@ -146,6 +146,25 @@ public:
                 {
                     self->persistLicenseKey();
                 }
+                else if (licensecrypto::matchProof (licensecrypto::parseAndVerifySignedBlob (proof),
+                                                    self->deviceKey, key) == licensecrypto::ProofMatch::notForThisApp)
+                {
+                    // A real key, for a different product. Restore whatever was
+                    // here before, or forget the key if it was the stored one,
+                    // so it is not retried every hour.
+                    self->licenseKey = previousKey;
+                    if (previousKey == key)
+                        self->clearLicense();
+
+                    // Asking the server used up a seat on that other licence.
+                    // Give it back: this device id belongs to DRUMSHIFT alone,
+                    // so the other app's own activation is not touched.
+                    self->releaseSeat (key);
+
+                    r = LicenseResult::failure ("That key is for a different Amanorsac app. Use your "
+                                                "DRUMSHIFT key from amanorsac.studio/my-apps.",
+                                                "wrong_app", r.httpStatus);
+                }
                 else
                 {
                     self->licenseKey = previousKey;
@@ -422,6 +441,15 @@ private:
         licenseKey = juce::String::fromUTF8 ((const char*) plain.getData(), (int) plain.getSize());
     }
 
+    /** Frees this device's seat on a key DRUMSHIFT did not accept. Best effort. */
+    void releaseSeat (const juce::String& key)
+    {
+        auto* obj = new juce::DynamicObject();
+        obj->setProperty ("licenseKey", key);
+        obj->setProperty ("deviceKey", deviceKey);
+        request ("POST", "/licenses/deactivate", juce::var (obj), [] (LicenseResult) {});
+    }
+
     void clearLicense()
     {
         licenseKey.clear();
@@ -444,11 +472,11 @@ private:
         if (! body.isObject())
             return false;
 
-        // Bound to THIS device and THIS license: a proof copied to another
-        // machine, or presented for a different key, verifies cryptographically
-        // and then fails right here -- which is the point.
-        if (body.getProperty ("deviceKey", "").toString() != deviceKey
-            || body.getProperty ("licenseKey", "").toString() != licenseKey)
+        // Bound to THIS device, THIS license and THIS app: a proof copied to
+        // another machine, presented for a different key, or issued for another
+        // Amanorsac product verifies cryptographically and then fails right
+        // here -- which is the point.
+        if (licensecrypto::matchProof (body, deviceKey, licenseKey) != licensecrypto::ProofMatch::ok)
             return false;
 
         proofExpiresAt  = (juce::int64) body.getProperty ("expiresAt", 0);

@@ -1,5 +1,5 @@
 ﻿; Inno Setup script for DRUMSHIFT
-; Build with: ISCC.exe /DAppVersion=0.3.0 DRUMSHIFT.iss
+; Build with: ISCC.exe /DAppVersion=0.3.1 DRUMSHIFT.iss
 ;
 ; Written against 06_AMANORSAC_INSTALLER_AND_PACKAGING_STANDARD. The
 ; requirement each part satisfies is named in a comment, so a future edit can
@@ -12,7 +12,7 @@
 ; forbids - the filename, the installer, the app and the delivery note all have
 ; to read the same string.
 #ifndef AppVersion
-  #define AppVersion "0.3.0"
+  #define AppVersion "0.3.1"
 #endif
 #define AppPublisher "Amanorsac Studio"
 #define AppUrl "https://amanorsac.studio"

@@ -380,5 +380,28 @@ inline juce::var parseAndVerifySignedBlob (const juce::String& blob)
                                                       (int) body.getSize()));
 }
 
+// ------------------------------------------------------ what a proof is for --
+
+/** This product's id in the Amanorsac catalogue, as the server signs it. */
+inline constexpr const char* kLicenseAppId = "drumshift";
+
+enum class ProofMatch { ok, notForThisDeviceOrKey, notForThisApp };
+
+/**
+ * Every Amanorsac product is signed with the same key, so a genuine signature
+ * only says "this is a real Amanorsac licence". The signed "app" field says
+ * which product it is for. A proof that names no app is refused as well.
+ */
+inline ProofMatch matchProof (const juce::var& body, const juce::String& deviceKey, const juce::String& licenseKey)
+{
+    if (! body.isObject()
+        || body.getProperty ("deviceKey", "").toString() != deviceKey
+        || body.getProperty ("licenseKey", "").toString() != licenseKey)
+        return ProofMatch::notForThisDeviceOrKey;
+
+    return body.getProperty ("app", "").toString() == kLicenseAppId ? ProofMatch::ok
+                                                                    : ProofMatch::notForThisApp;
+}
+
 } // namespace licensecrypto
 } // namespace amanorsacstudio

@@ -1,4 +1,4 @@
-DRUMSHIFT 0.3.0
+DRUMSHIFT 0.3.1
 Amanorsac Studio · amanorsac.studio
 
 WHAT THIS IS
@@ -6,8 +6,8 @@ Drum replacement: it hears every kick, snare and tom hit on a track and plays
 your own samples on top of it or in its place, in time.
 
 INSTALLING
-  Windows   Run DRUMSHIFT-0.3.0-Windows.exe and follow the installer.
-  macOS     Open DRUMSHIFT-0.3.0-macOS.pkg and follow the installer.
+  Windows   Run DRUMSHIFT-0.3.1-Windows.exe and follow the installer.
+  macOS     Open DRUMSHIFT-0.3.1-macOS.pkg and follow the installer.
 
 WHAT GETS INSTALLED
   VST3        C:\Program Files\Common Files\VST3\DRUMSHIFT.vst3
